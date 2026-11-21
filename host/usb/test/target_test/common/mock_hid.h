@@ -6,12 +6,15 @@
 
 #pragma once
 
+#include "esp_assert.h"
+
 /*
 Mock HID device based on the TinyUSB device stack.
 The device emulates a composite HID mouse with 4 HID interfaces, each with its own
 interrupt IN endpoint and (report length, EP MPS) combination:
   - Interface 0 (EP 0x81): 5-byte report, MPS 8 (DWORD)      - report < MPS, short packet
-  - Interface 1 (EP 0x82): 4-byte report, MPS 4, bInterval 1 - report == MPS, multi-packet fill, strict (never NAKs)
+  - Interface 1 (EP 0x82): 4-byte report, MPS 4, bInterval 1 - report == MPS, multi-packet fill, strict
+    (NAKs polls between reports in MOCK_HID_DEVICE_MODE_STRICT_NAK_<delay> modes)
   - Interface 2 (EP 0x83): 4-byte report, MPS 5 (non-DWORD)  - report < MPS, short packet
   - Interface 3 (EP 0x84): 5-byte report, MPS 5 (non-DWORD)  - report == MPS, full packets
 Each interface periodically generates mouse movement reports on its interrupt IN endpoint.
@@ -62,10 +65,32 @@ extern "C" {
  * port at the end of every test case).
  */
 typedef enum {
-    MOCK_HID_DEVICE_MODE_MOUSE_REPORT,  /**< Mouse reports on all interfaces (default) */
-    MOCK_HID_DEVICE_MODE_LOOPBACK_ONLY, /**< Loopback interface sends only echoes */
-    MOCK_HID_DEVICE_MODE_LONG_REPORT,   /**< Long mouse reports */
+    MOCK_HID_DEVICE_MODE_MOUSE_REPORT,      /**< Mouse reports on all interfaces (default) */
+    MOCK_HID_DEVICE_MODE_LOOPBACK_ONLY,     /**< Loopback interface sends only echoes */
+    // The STRICT_NAK_<delay> modes must enumerate to <delay> and stay contiguous (static asserted): the enum value itself is the re-queue delay in (micro)frames
+    MOCK_HID_DEVICE_MODE_STRICT_NAK_2 = 2,  /**< Strict interface NAKs polls for 2 (micro)frames between reports */
+    MOCK_HID_DEVICE_MODE_STRICT_NAK_3 = 3,  /**< Strict interface NAKs polls for 3 (micro)frames between reports */
+    MOCK_HID_DEVICE_MODE_STRICT_NAK_4 = 4,  /**< Strict interface NAKs polls for 4 (micro)frames between reports */
+    MOCK_HID_DEVICE_MODE_STRICT_NAK_5 = 5,  /**< Strict interface NAKs polls for 5 (micro)frames between reports */
+    MOCK_HID_DEVICE_MODE_STRICT_NAK_6 = 6,  /**< Strict interface NAKs polls for 6 (micro)frames between reports */
+    MOCK_HID_DEVICE_MODE_STRICT_NAK_7 = 7,  /**< Strict interface NAKs polls for 7 (micro)frames between reports */
+    MOCK_HID_DEVICE_MODE_STRICT_NAK_8 = 8,  /**< Strict interface NAKs polls for 8 (micro)frames between reports */
+    MOCK_HID_DEVICE_MODE_LONG_REPORT,       /**< Long mouse reports */
+    MOCK_HID_DEVICE_MODE_MAX,               /**< End guard: one past the last valid mode, not a mode itself */
 } mock_hid_device_mode_t;
+
+#define MOCK_HID_DEVICE_MODE_COUNT      10  // Number of valid mock HID device modes
+
+ESP_STATIC_ASSERT(MOCK_HID_DEVICE_MODE_STRICT_NAK_2 == 2 && MOCK_HID_DEVICE_MODE_STRICT_NAK_8 == 8,
+                  "STRICT_NAK_<delay> mode values must enumerate to their delay");
+ESP_STATIC_ASSERT(MOCK_HID_DEVICE_MODE_MAX == MOCK_HID_DEVICE_MODE_COUNT,
+                  "MOCK_HID_DEVICE_MODE_COUNT must match the number of mock_hid_device_mode_t modes");
+
+/**
+ * @brief Evaluate to true if a mock device mode is one of the STRICT_NAK_<delay> modes
+ */
+#define MOCK_HID_DEVICE_MODE_IS_STRICT_NAK(mode) \
+    ((mode) >= MOCK_HID_DEVICE_MODE_STRICT_NAK_2 && (mode) <= MOCK_HID_DEVICE_MODE_STRICT_NAK_8)
 
 /**
  * @brief SET_REPORT payload byte that triggers a stall of the mock's interrupt IN endpoint
@@ -89,6 +114,39 @@ typedef enum {
  * HID protocol meaning.
  */
 #define MOCK_HID_SET_REPORT_MODE_TRIGGER      0x5B
+
+/**
+ * @brief Interrupt IN endpoint addresses (one per HID interface)
+ */
+#define MOCK_HID_EP_IN_R5_MPS8      0x81    // Interface 0
+#define MOCK_HID_EP_IN_R4_MPS4      0x82    // Interface 1 (strict)
+#define MOCK_HID_EP_IN_R4_MPS5      0x83    // Interface 2
+#define MOCK_HID_EP_IN_R5_MPS5      0x84    // Interface 3
+
+/**
+ * @brief Interrupt OUT endpoint of the loopback interface (interface 0): received reports echo on EP 0x81
+ */
+#define MOCK_HID_EP_OUT_LOOPBACK    0x01
+
+/**
+ * @brief Interrupt endpoint MPS per interface (TUD_HID_INOUT_DESCRIPTOR uses one MPS for both EPs)
+ */
+#define MOCK_HID_EP_MPS_ITF0        8       // DWORD aligned
+#define MOCK_HID_EP_MPS_ITF1        4       // DWORD aligned
+#define MOCK_HID_EP_MPS_ITF2        5       // Non-DWORD aligned
+#define MOCK_HID_EP_MPS_ITF3        5       // Non-DWORD aligned
+
+/**
+ * @brief HID report lengths
+ */
+#define MOCK_HID_REPORT_LEN_5B      5       // buttons, X, Y, wheel, AC pan
+#define MOCK_HID_REPORT_LEN_4B      4       // buttons, X, Y, wheel
+
+/**
+ * @brief Endpoint polling intervals (bInterval)
+ */
+#define MOCK_HID_EP_INTERVAL_MS     10
+#define MOCK_HID_EP_STRICT_INTERVAL 1
 
 /**
  * @brief Number of HID interfaces of the mock composite device
