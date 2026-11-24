@@ -241,6 +241,7 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
         switch (buffer[1]) {
         case MOCK_HID_DEVICE_MODE_MOUSE_REPORT:
         case MOCK_HID_DEVICE_MODE_LOOPBACK_ONLY:
+        case MOCK_HID_DEVICE_MODE_LONG_REPORT:
             s_device_mode = (mock_hid_device_mode_t)buffer[1];
             break;
         default:
@@ -344,6 +345,12 @@ static void mock_hid_mouse_task(void *arg)
                     tud_hid_n_report(instance, 0, echo.data, echo.len);
                 } else if (s_device_mode == MOCK_HID_DEVICE_MODE_MOUSE_REPORT) {
                     tud_hid_n_report(instance, 0, report, report_len_per_itf[instance]);
+                } else if (s_device_mode == MOCK_HID_DEVICE_MODE_LONG_REPORT) {
+                    // Two full MPS packets followed by a short packet terminate a multi-packet transfer.
+                    uint8_t report[MOCK_HID_LONG_REPORT_LEN] = {0};
+                    report[1] = (uint8_t)dx;
+                    report[2] = (uint8_t)dy;
+                    tud_hid_n_report(instance, 0, report, MOCK_HID_LONG_REPORT_LEN);
                 }
                 continue;
             }
