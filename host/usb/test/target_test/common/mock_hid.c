@@ -15,7 +15,7 @@
 #include "tinyusb.h"
 #include "tinyusb_default_config.h"
 #include "class/hid/hid_device.h"
-#include "device/usbd_pvt.h"    // For usbd_edpt_stall()
+#include "device/usbd_pvt.h"    // For usbd_edpt_stall(), usbd_edpt_release()
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/queue.h"
@@ -103,6 +103,14 @@ static const uint8_t report_len_per_itf[MOCK_HID_NUM_ITF] = {
     MOCK_HID_REPORT_LEN_4B,
     MOCK_HID_REPORT_LEN_4B,
     MOCK_HID_REPORT_LEN_5B,
+};
+
+// IN EP per HID interface (instance)
+static const uint8_t in_ep_per_itf[MOCK_HID_NUM_ITF] = {
+    MOCK_HID_EP_IN_R5_MPS8,
+    MOCK_HID_EP_IN_R4_MPS4,
+    MOCK_HID_EP_IN_R4_MPS5,
+    MOCK_HID_EP_IN_R5_MPS5,
 };
 
 /************* Configuration descriptor ****************/
@@ -287,6 +295,16 @@ void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_
     }
 }
 
+static void mock_hid_do_report(int instance, const uint8_t *report, int report_len)
+{
+    if (!tud_hid_n_report(instance, 0, report, report_len ) && tud_hid_n_ready(instance)) {
+        // SET_REPORT stall hook makes dcd_edpt_stall() discard an armed report without a completion event.
+        // The endpoint stays claimed after the halt is cleared and claims fail while ready.
+        // Release the stale claim so reporting resumes.
+        usbd_edpt_release(0, in_ep_per_itf[instance]);
+    }
+}
+
 /**
  * @brief Mouse task
  *
@@ -341,13 +359,13 @@ static void mock_hid_mouse_task(void *arg)
                     // Cannot fail: queue checked non-empty, single consumer
                     xQueueReceive(s_loopback_queue, &echo, 0);
                     ESP_LOGI(TAG, "echo queued: %d bytes", echo.len);
-                    tud_hid_n_report(instance, 0, echo.data, echo.len);
+                    mock_hid_do_report(instance, echo.data, echo.len);
                 } else if (s_device_mode == MOCK_HID_DEVICE_MODE_MOUSE_REPORT) {
-                    tud_hid_n_report(instance, 0, report, report_len_per_itf[instance]);
+                    mock_hid_do_report(instance, report, report_len_per_itf[instance]);
                 }
                 continue;
             }
-            tud_hid_n_report(instance, 0, report, report_len_per_itf[instance]);
+            mock_hid_do_report(instance, report, report_len_per_itf[instance]);
         }
         mock_hid_queue_strict_report();
     }
