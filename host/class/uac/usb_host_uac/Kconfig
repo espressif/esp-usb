@@ -32,4 +32,17 @@ menu "USB Host UAC"
         default 50
         help
             Ringbuf Safe Delay Time in ms. It is used to wait for the ringbuf to be untouched before deleting it.
+    config UAC_HOST_AUDIO_BUFFER_PSRAM
+        bool "Allocate the audio stream ring buffer in PSRAM"
+        depends on SPIRAM
+        default n
+        help
+            Allocate the ring buffer of each audio stream (size set by buffer_size in
+            uac_host_device_config_t) in PSRAM instead of internal RAM. This allows larger
+            buffers when internal RAM is scarce (e.g. Wi-Fi, display and audio in one application).
+
+            Note: PSRAM access is slower than internal RAM. PSRAM is also not accessible while
+            the cache is disabled, e.g. while the application writes to flash (NVS, OTA, ...).
+            Only enable this option if the application does not write to flash while a UAC
+            stream is running, or if the target keeps PSRAM accessible during flash operations.
 endmenu # "USB Host UAC"
