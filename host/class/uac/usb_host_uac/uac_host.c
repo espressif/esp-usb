@@ -177,6 +177,7 @@ typedef struct uac_interface {
     uint32_t packet_frame_size;                /*!< bytes per audio frame (channels × subframe_size) */
     uint32_t packet_size_frac;                 /*!< remainder in frames/second when dividing sample_rate by 1000, i.e. sample_rate % 1000 */
     uint32_t packet_frac_accum;                /*!< running fractional frame accumulator (0..999) */
+    bool ep_freq_set;                          /*!< endpoint sampling frequency programmed successfully since stream start */
     uac_host_device_event_cb_t user_cb;        /*!< Interface application callback */
     void *user_cb_arg;                         /*!< Interface application callback arg */
     RingbufHandle_t ringbuf;                   /*!< Ring buffer for audio data */
@@ -1425,6 +1426,12 @@ static esp_err_t uac_host_interface_suspend(uac_iface_t *iface)
 /**
  * @brief Resume suspended interface, the interface will be in ACTIVE state
  *
+ * Used by both uac_host_device_start() and uac_host_device_resume(). The Set Interface and
+ * endpoint frequency requests are retried up to UAC_RESUME_CTRL_RETRIES times.
+ *
+ * @note If the device keeps NAKing a control request, this function can block for up to
+ *       about UAC_RESUME_CTRL_RETRIES * DEFAULT_CTRL_XFER_TIMEOUT_MS per request (~15 s).
+ *
  * @param[in] iface       Pointer to Interface structure
  * @return esp_err_t
  */
@@ -1453,7 +1460,9 @@ static esp_err_t uac_host_interface_resume(uac_iface_t *iface)
         }
         ESP_LOGW(TAG, "Set Interface %d-%d failed (%s), attempt %d/%d", iface->dev_info.iface_num, iface->cur_alt + 1,
                  esp_err_to_name(ret), attempt, UAC_RESUME_CTRL_RETRIES);
-        vTaskDelay(pdMS_TO_TICKS(UAC_RESUME_CTRL_RETRY_DELAY_MS));
+        if (attempt < UAC_RESUME_CTRL_RETRIES) {
+            vTaskDelay(pdMS_TO_TICKS(UAC_RESUME_CTRL_RETRY_DELAY_MS));
+        }
     }
     UAC_RETURN_ON_ERROR(ret, "Unable to set Interface alternate");
     ESP_LOGI(TAG, "Resume Interface %d-%d", iface->dev_info.iface_num, iface->cur_alt + 1);
@@ -1467,11 +1476,19 @@ static esp_err_t uac_host_interface_resume(uac_iface_t *iface)
                 break;
             }
             ESP_LOGW(TAG, "Set EP frequency failed (%s), attempt %d/%d", esp_err_to_name(ret), attempt, UAC_RESUME_CTRL_RETRIES);
-            vTaskDelay(pdMS_TO_TICKS(UAC_RESUME_CTRL_RETRY_DELAY_MS));
+            if (attempt < UAC_RESUME_CTRL_RETRIES) {
+                vTaskDelay(pdMS_TO_TICKS(UAC_RESUME_CTRL_RETRY_DELAY_MS));
+            }
         }
-        // The frequency was already set when the stream was started; keep streaming with it.
-        if (ret != ESP_OK) {
+        if (ret == ESP_OK) {
+            iface->ep_freq_set = true;
+        } else if (iface->ep_freq_set) {
+            // Already programmed earlier in this stream (resume after suspend): the device keeps that rate.
             ESP_LOGW(TAG, "Keeping previous EP frequency");
+        } else {
+            // First time for this stream (start, or first resume after FLAG_STREAM_SUSPEND_AFTER_START):
+            // the endpoint may still run at its default rate, so this is fatal.
+            UAC_RETURN_ON_ERROR(ret, "Unable to set EP frequency");
         }
     }
     // for RX, we just submit all the transfers
@@ -2436,6 +2453,7 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     iface->packet_size = (sample_rate / 1000) * frame_size;
     iface->packet_size_frac = sample_rate % 1000;
     iface->packet_frac_accum = 0;
+    iface->ep_freq_set = false;
     if (iface->packet_size_frac) {
         ESP_LOGD(TAG, "packet_size %" PRIu32 " / %" PRIu32 " bytes (frame_size=%" PRIu32 "), using fractional accumulator",
                  iface->packet_size, iface->packet_size + frame_size, frame_size);

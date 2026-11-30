@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Fixed
 
 - Reject Feature Unit descriptors with `bControlSize == 0` or `bLength < 7` before dividing by `bControlSize` (BBP 575 open-time divide-by-zero DoS)
+- Retry Set Interface and endpoint sampling-frequency requests when starting or resuming a stream. Some CSR-based Bluetooth audio dongles occasionally STALL these requests right after a suspend. A failed frequency request after the retries is tolerated only on resume, when the rate was already programmed for the current stream.
 
 ## [1.5.0] - 2026-05-14
 
