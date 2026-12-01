@@ -51,6 +51,12 @@ DEFINE_CRIT_SECTION_LOCK_STATIC(cdc_common_lock);
 #define USB_EVENT_SUPPORT_REMOVED 0
 #endif
 
+#ifdef CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
+#define CDC_COMMON_SHARED_HANDLING 1
+#else
+#define CDC_COMMON_SHARED_HANDLING 0
+#endif
+
 typedef struct cdc_host_common_dev_s {
     usb_device_handle_t dev_hdl;
     uint8_t dev_addr;
@@ -123,7 +129,7 @@ typedef struct cdc_host_common_port_s {
 
 typedef struct cdc_host_common_driver_s {
     usb_host_client_handle_t client_hdl;
-    TaskHandle_t task_hdl;
+    TaskHandle_t task_hdl;                  // Private client task, or the application task handling shared events
     SemaphoreHandle_t open_close_mutex;
     EventGroupHandle_t event_group;
     size_t ref_count;
@@ -202,6 +208,7 @@ static bool cdc_common_interface_is_opened(cdc_host_common_driver_t *driver, cdc
     return false;
 }
 
+#if !CDC_COMMON_SHARED_HANDLING
 static void cdc_common_client_task(void *arg)
 {
     ulTaskNotifyTake(pdTRUE, portMAX_DELAY);
@@ -223,6 +230,93 @@ static void cdc_common_client_task(void *arg)
     ESP_ERROR_CHECK(usb_host_client_deregister(driver->client_hdl));
     xEventGroupSetBits(driver->event_group, CDC_COMMON_TEARDOWN_COMPLETE);
     vTaskDelete(NULL);
+}
+#endif
+
+/**
+ * @brief Handle shared USB client events from the application event task
+ *
+ * @return
+ *    - ESP_OK: Events were handled or the wait timed out
+ *    - ESP_ERR_INVALID_STATE: Called from a client callback, so completions cannot be delivered now
+ *    - ESP_ERR_NOT_SUPPORTED: Shared client event handling is disabled
+ */
+static esp_err_t cdc_common_handle_shared_events(TickType_t ticks)
+{
+#if CDC_COMMON_SHARED_HANDLING
+    esp_err_t ret = usb_host_common_clients_handle_events(ticks);
+    return (ret == ESP_ERR_TIMEOUT) ? ESP_OK : ret;
+#else
+    (void)ticks;
+    return ESP_ERR_NOT_SUPPORTED;
+#endif
+}
+
+/**
+ * @brief Check whether the caller is the task that delivers shared USB client events
+ */
+static bool cdc_common_is_shared_event_task(cdc_host_common_driver_t *driver)
+{
+    return CDC_COMMON_SHARED_HANDLING && xTaskGetCurrentTaskHandle() == driver->task_hdl;
+}
+
+/**
+ * @brief Check whether the caller runs inside a USB client callback
+ *
+ * @note In shared handling mode this processes pending client events; call it without holding CDC locks.
+ */
+static bool cdc_common_in_callback(cdc_host_common_driver_t *driver)
+{
+    if (xTaskGetCurrentTaskHandle() != driver->task_hdl) {
+        return false;
+    }
+    // The shared event task may also call the driver between handler runs; only nested calls are callbacks
+    return !CDC_COMMON_SHARED_HANDLING || cdc_common_handle_shared_events(0) == ESP_ERR_INVALID_STATE;
+}
+
+/**
+ * @brief Wait for a semaphore given by a transfer callback
+ *
+ * The shared event task delivers its own completions, so it handles client events instead of blocking.
+ */
+static bool cdc_common_wait_xfer_done(cdc_host_common_driver_t *driver, SemaphoreHandle_t sem, TickType_t ticks)
+{
+    if (!cdc_common_is_shared_event_task(driver)) {
+        return xSemaphoreTake(sem, ticks) == pdTRUE;
+    }
+    TimeOut_t timeout;
+    vTaskSetTimeOutState(&timeout);
+    while (xSemaphoreTake(sem, 0) != pdTRUE) {
+        if (xTaskCheckForTimeOut(&timeout, &ticks) != pdFALSE || cdc_common_handle_shared_events(ticks) != ESP_OK) {
+            return false;
+        }
+    }
+    return true;
+}
+
+/**
+ * @brief Let pending USB work progress while the caller polls
+ *
+ * Shared handling has no private task, so the caller also drives deferred port cleanup.
+ *
+ * @return
+ *    - ESP_OK: Caller can check its condition again
+ *    - ESP_ERR_INVALID_STATE: Called from a client callback in shared handling mode
+ */
+static esp_err_t cdc_common_wait_progress(cdc_host_common_driver_t *driver, TickType_t ticks)
+{
+    if (cdc_common_is_shared_event_task(driver)) {
+        esp_err_t ret = cdc_common_handle_shared_events(ticks);
+        if (ret != ESP_OK) {
+            return ret;
+        }
+    } else {
+        vTaskDelay(ticks);
+    }
+    if (CDC_COMMON_SHARED_HANDLING) {
+        cdc_common_cleanup_ports(driver);
+    }
+    return ESP_OK;
 }
 
 static esp_err_t cdc_common_reset_transfer_endpoint(usb_device_handle_t dev_hdl, usb_transfer_t *transfer)
@@ -281,15 +375,21 @@ static esp_err_t cdc_common_ringbuf_io(cdc_host_common_port_t *port, uint8_t *da
     vTaskSetTimeOutState(&timeout);
     TickType_t remaining = ticks_to_wait;
     const TickType_t retry_ticks = pdMS_TO_TICKS(CDC_COMMON_CLOSE_RETRY_MS) ? pdMS_TO_TICKS(CDC_COMMON_CLOSE_RETRY_MS) : 1;
+    // RX data and TX space come from transfer callbacks, which the shared event task must deliver itself
+    const bool event_task = cdc_common_is_shared_event_task(p_cdc_common);
     do {
         if (port->to_close) {
             return ESP_ERR_INVALID_STATE;
         }
         TickType_t wait_ticks = remaining < retry_ticks ? remaining : retry_ticks;
-        esp_err_t ret = read_length ? cdc_common_ringbuf_pop(port->data.rx_ringbuf, data, length, read_length, wait_ticks) :
-                        (xRingbufferSend(port->data.tx_ringbuf, data, length, wait_ticks) == pdTRUE ? ESP_OK : ESP_FAIL);
+        TickType_t io_ticks = event_task ? 0 : wait_ticks;
+        esp_err_t ret = read_length ? cdc_common_ringbuf_pop(port->data.rx_ringbuf, data, length, read_length, io_ticks) :
+                        (xRingbufferSend(port->data.tx_ringbuf, data, length, io_ticks) == pdTRUE ? ESP_OK : ESP_FAIL);
         if (ret == ESP_OK) {
             return ESP_OK;
+        }
+        if (event_task && cdc_common_handle_shared_events(wait_ticks) != ESP_OK) {
+            break;
         }
     } while (xTaskCheckForTimeOut(&timeout, &remaining) == pdFALSE);
     return ESP_ERR_TIMEOUT;
@@ -411,6 +511,8 @@ static void cdc_common_disconnect_removed_ports(cdc_host_common_driver_t *driver
             break;
         }
         port->to_close = true;
+        // Keep close waiting until the user callback returns
+        port->users++;
         cdc_host_common_port_event_cb_t event_cb = port->event_cb;
         void *user_arg = port->user_arg;
         xSemaphoreGive(driver->open_close_mutex);
@@ -423,6 +525,7 @@ static void cdc_common_disconnect_removed_ports(cdc_host_common_driver_t *driver
         if (event_cb) {
             event_cb((cdc_host_common_port_handle_t)port, &event, user_arg);
         }
+        cdc_common_port_put(port);
     }
 }
 
@@ -603,8 +706,15 @@ static void out_xfer_cb(usb_transfer_t *transfer)
 static void ctrl_xfer_cb(usb_transfer_t *transfer)
 {
     cdc_host_common_port_t *port = (cdc_host_common_port_t *)transfer->context;
+#if CDC_COMMON_SHARED_HANDLING
+    // Another task may run cleanup and free the semaphore once ctrl_inflight is clear; EP0 has no interface guard
+    xSemaphoreTake(p_cdc_common->open_close_mutex, portMAX_DELAY);
+#endif
     port->ctrl_inflight = false;
     xSemaphoreGive(port->ctrl_done_sem);
+#if CDC_COMMON_SHARED_HANDLING
+    xSemaphoreGive(p_cdc_common->open_close_mutex);
+#endif
 }
 
 static esp_err_t cdc_common_ringbufs_allocate(cdc_host_common_port_t *port, size_t rx_ringbuf_size, size_t tx_ringbuf_size)
@@ -806,7 +916,7 @@ static esp_err_t cdc_common_dev_ref_take(cdc_host_common_driver_t *driver, uint8
         }
 
         xSemaphoreGive(driver->open_close_mutex);
-        vTaskDelay(pdMS_TO_TICKS(50));
+        cdc_common_wait_progress(driver, pdMS_TO_TICKS(50));
         xSemaphoreTake(driver->open_close_mutex, portMAX_DELAY);
     } while (xTaskCheckForTimeOut(&connection_timeout, &timeout_ticks) == pdFALSE);
 
@@ -846,7 +956,20 @@ static void cdc_common_port_free(cdc_host_common_driver_t *driver, cdc_host_comm
 
 static esp_err_t cdc_common_wait_closed(cdc_host_common_driver_t *driver, cdc_host_common_port_t *port, bool retain_handle_on_timeout)
 {
-    xEventGroupWaitBits(port->close_event, CDC_COMMON_PORT_CLOSED, pdFALSE, pdTRUE, pdMS_TO_TICKS(CDC_COMMON_CTRL_TIMEOUT_MS));
+    TickType_t ticks = pdMS_TO_TICKS(CDC_COMMON_CTRL_TIMEOUT_MS);
+    if (CDC_COMMON_SHARED_HANDLING) {
+        // Without a private task, the waiter drives cleanup until the port resources are released
+        TimeOut_t timeout;
+        vTaskSetTimeOutState(&timeout);
+        cdc_common_cleanup_ports(driver);
+        while (!(xEventGroupGetBits(port->close_event) & CDC_COMMON_PORT_CLOSED) && xTaskCheckForTimeOut(&timeout, &ticks) == pdFALSE) {
+            if (cdc_common_wait_progress(driver, pdMS_TO_TICKS(CDC_COMMON_CLOSE_RETRY_MS)) != ESP_OK) {
+                break;
+            }
+        }
+    } else {
+        xEventGroupWaitBits(port->close_event, CDC_COMMON_PORT_CLOSED, pdFALSE, pdTRUE, ticks);
+    }
     xSemaphoreTake(driver->open_close_mutex, portMAX_DELAY);
     esp_err_t ret = port->resources_freed ? ESP_OK : ESP_ERR_TIMEOUT;
     if (ret != ESP_OK) {
@@ -867,15 +990,18 @@ static bool cdc_common_cleanup_ports(cdc_host_common_driver_t *driver)
 {
     bool pending = false;
     xSemaphoreTake(driver->open_close_mutex, portMAX_DELAY);
-    cdc_host_common_dev_event_cb_item_t *cb, *next_cb;
-    CDC_COMMON_ENTER_CRITICAL();
-    SLIST_FOREACH_SAFE(cb, &driver->dev_event_cb_list, list_entry, next_cb) {
-        if (!cb->cb) {
-            SLIST_REMOVE(&driver->dev_event_cb_list, cb, cdc_host_common_dev_event_cb_s, list_entry);
-            free(cb);
+    // Only the event task may prune entries, because it walks this list without holding the lock
+    if (xTaskGetCurrentTaskHandle() == driver->task_hdl) {
+        cdc_host_common_dev_event_cb_item_t *cb, *next_cb;
+        CDC_COMMON_ENTER_CRITICAL();
+        SLIST_FOREACH_SAFE(cb, &driver->dev_event_cb_list, list_entry, next_cb) {
+            if (!cb->cb) {
+                SLIST_REMOVE(&driver->dev_event_cb_list, cb, cdc_host_common_dev_event_cb_s, list_entry);
+                free(cb);
+            }
         }
+        CDC_COMMON_EXIT_CRITICAL();
     }
-    CDC_COMMON_EXIT_CRITICAL();
     cdc_host_common_port_t *port, *next;
     SLIST_FOREACH_SAFE(port, &driver->port_list, list_entry, next) {
         if (!port->to_close) {
@@ -960,10 +1086,12 @@ esp_err_t cdc_host_common_acquire(const cdc_host_common_driver_config_t *config,
     EventGroupHandle_t event_group = xEventGroupCreate();
     SemaphoreHandle_t mutex = xSemaphoreCreateMutex();
     TaskHandle_t task_h = NULL;
+#if !CDC_COMMON_SHARED_HANDLING
     BaseType_t core_id = (config->task_coreid < 0) ? tskNO_AFFINITY : config->task_coreid;
     xTaskCreatePinnedToCore(cdc_common_client_task, "cdc_common", config->task_stack_size, NULL, config->task_priority, &task_h, core_id);
+#endif
 
-    if (!driver || !event_group || !mutex || !task_h) {
+    if (!driver || !event_group || !mutex || (!CDC_COMMON_SHARED_HANDLING && !task_h)) {
         ret = ESP_ERR_NO_MEM;
         goto err;
     }
@@ -981,7 +1109,8 @@ esp_err_t cdc_host_common_acquire(const cdc_host_common_driver_config_t *config,
     };
     ESP_GOTO_ON_ERROR(usb_host_client_register(&client_config, &driver->client_hdl), err, TAG, "Failed to register USB host client");
 
-    driver->task_hdl = task_h;
+    // In shared handling mode the installing task must also handle the client events
+    driver->task_hdl = CDC_COMMON_SHARED_HANDLING ? xTaskGetCurrentTaskHandle() : task_h;
     driver->event_group = event_group;
     driver->open_close_mutex = mutex;
     driver->ref_count = 1;
@@ -995,7 +1124,9 @@ esp_err_t cdc_host_common_acquire(const cdc_host_common_driver_config_t *config,
         *driver_ret = (cdc_host_common_driver_handle_t)p_cdc_common;
         CDC_COMMON_EXIT_CRITICAL();
         usb_host_client_deregister(driver->client_hdl);
-        vTaskDelete(task_h);
+        if (task_h) {
+            vTaskDelete(task_h);
+        }
         vEventGroupDelete(event_group);
         vSemaphoreDelete(mutex);
         free(driver);
@@ -1004,7 +1135,9 @@ esp_err_t cdc_host_common_acquire(const cdc_host_common_driver_config_t *config,
     p_cdc_common = driver;
     CDC_COMMON_EXIT_CRITICAL();
 
-    xTaskNotifyGive(task_h);
+    if (task_h) {
+        xTaskNotifyGive(task_h);
+    }
     *driver_ret = (cdc_host_common_driver_handle_t)driver;
     return ESP_OK;
 
@@ -1030,7 +1163,7 @@ esp_err_t cdc_host_common_release(cdc_host_common_driver_handle_t driver_hdl)
     ESP_RETURN_ON_FALSE(driver_hdl, ESP_ERR_INVALID_ARG, TAG, "driver is NULL");
     cdc_host_common_driver_t *driver = (cdc_host_common_driver_t *)driver_hdl;
     ESP_RETURN_ON_FALSE(driver == p_cdc_common, ESP_ERR_INVALID_ARG, TAG, "invalid common driver");
-    ESP_RETURN_ON_FALSE(xTaskGetCurrentTaskHandle() != driver->task_hdl, ESP_ERR_INVALID_STATE, TAG, "Release from CDC callback is not supported");
+    ESP_RETURN_ON_FALSE(!cdc_common_in_callback(driver), ESP_ERR_INVALID_STATE, TAG, "Release from CDC callback is not supported");
 
     xSemaphoreTake(driver->open_close_mutex, portMAX_DELAY);
     cdc_host_common_port_t *port;
@@ -1059,12 +1192,26 @@ esp_err_t cdc_host_common_release(cdc_host_common_driver_handle_t driver_hdl)
     }
     driver->stopping = true;
     CDC_COMMON_EXIT_CRITICAL();
+#if CDC_COMMON_SHARED_HANDLING
+    xSemaphoreGive(driver->open_close_mutex);
+    esp_err_t ret = usb_host_client_deregister(driver->client_hdl);
+    if (ret != ESP_OK) {
+        // Keep the driver usable so the release can be retried
+        CDC_COMMON_ENTER_CRITICAL();
+        driver->stopping = false;
+        driver->ref_count++;
+        CDC_COMMON_EXIT_CRITICAL();
+        ESP_LOGE(TAG, "Failed to deregister common client: %s", esp_err_to_name(ret));
+        return ret;
+    }
+#else
     xEventGroupSetBits(driver->event_group, CDC_COMMON_TEARDOWN);
     xSemaphoreGive(driver->open_close_mutex);
     usb_host_client_unblock(driver->client_hdl);
 
     // The client may still be finishing a callback that needs open_close_mutex.
     xEventGroupWaitBits(driver->event_group, CDC_COMMON_TEARDOWN_COMPLETE, pdFALSE, pdTRUE, portMAX_DELAY);
+#endif
     CDC_COMMON_ENTER_CRITICAL();
     p_cdc_common = NULL;
     CDC_COMMON_EXIT_CRITICAL();
@@ -1135,8 +1282,12 @@ esp_err_t cdc_host_common_open(cdc_host_common_driver_handle_t driver_hdl, const
     *port_ret = NULL;
     cdc_host_common_driver_t *driver = (cdc_host_common_driver_t *)driver_hdl;
     ESP_RETURN_ON_FALSE(driver == p_cdc_common, ESP_ERR_INVALID_ARG, TAG, "invalid common driver");
-    ESP_RETURN_ON_FALSE(xTaskGetCurrentTaskHandle() != driver->task_hdl, ESP_ERR_INVALID_STATE, TAG, "Cannot open a CDC port from a driver callback");
+    ESP_RETURN_ON_FALSE(!cdc_common_in_callback(driver), ESP_ERR_INVALID_STATE, TAG, "Cannot open a CDC port from a driver callback");
     esp_err_t ret;
+    if (CDC_COMMON_SHARED_HANDLING) {
+        // Finish asynchronous closes first so their interfaces can be claimed again
+        cdc_common_cleanup_ports(driver);
+    }
 
     xSemaphoreTake(driver->open_close_mutex, portMAX_DELAY);
     ESP_GOTO_ON_FALSE(!driver->stopping, ESP_ERR_INVALID_STATE, exit, TAG, "CDC driver is stopping");
@@ -1280,6 +1431,8 @@ static esp_err_t cdc_common_close(cdc_host_common_port_handle_t port_hdl, bool w
     ESP_RETURN_ON_FALSE(p_cdc_common && port_hdl, ESP_ERR_INVALID_ARG, TAG, "invalid close argument");
     cdc_host_common_driver_t *driver = p_cdc_common;
     cdc_host_common_port_t *port = (cdc_host_common_port_t *)port_hdl;
+    // Check before locking: shared handling may process client events here
+    wait = wait && !cdc_common_in_callback(driver);
 
     xSemaphoreTake(driver->open_close_mutex, portMAX_DELAY);
 
@@ -1290,7 +1443,6 @@ static esp_err_t cdc_common_close(cdc_host_common_port_handle_t port_hdl, bool w
 
     port->to_close = true;
     port->close_requested = true;
-    wait = wait && xTaskGetCurrentTaskHandle() != driver->task_hdl;
     if (wait) {
         port->close_waiters++;
     }
@@ -1341,7 +1493,7 @@ static esp_err_t cdc_common_tx_blocking(cdc_host_common_port_t *port, const uint
         port->data.out_xfer->timeout_ms = pdTICKS_TO_MS(remaining_timeout_ticks);
         ESP_GOTO_ON_ERROR(cdc_common_submit(port, port->data.out_xfer, false), unblock, TAG, "BULK OUT submit failed");
 
-        taken = xSemaphoreTake(port->data.out_done_sem, remaining_timeout_ticks);
+        taken = cdc_common_wait_xfer_done(p_cdc_common, port->data.out_done_sem, remaining_timeout_ticks);
         remaining_timeout_ticks = timeout_ticks - (xTaskGetTickCount() - start_ticks);
         if (!taken || remaining_timeout_ticks < 0) {
             // Closing owns endpoint cancellation; keep the transfer alive until its callback returns.
@@ -1542,7 +1694,7 @@ esp_err_t cdc_host_common_send_control(cdc_host_common_port_handle_t port_hdl, u
     port->ctrl_xfer->num_bytes = wLength + sizeof(usb_setup_packet_t);
     ESP_GOTO_ON_ERROR(cdc_common_submit(port, port->ctrl_xfer, true), unblock, TAG, "CTRL transfer failed");
 
-    taken = xSemaphoreTake(port->ctrl_done_sem, pdMS_TO_TICKS(CDC_COMMON_CTRL_TIMEOUT_MS));
+    taken = cdc_common_wait_xfer_done(p_cdc_common, port->ctrl_done_sem, pdMS_TO_TICKS(CDC_COMMON_CTRL_TIMEOUT_MS));
     if (!taken) {
         ret = ESP_ERR_TIMEOUT;
         goto unblock;
@@ -1700,7 +1852,7 @@ esp_err_t cdc_host_common_enable_remote_wakeup(cdc_host_common_port_handle_t por
     port->ctrl_xfer->num_bytes = sizeof(usb_setup_packet_t);
     ESP_GOTO_ON_ERROR(cdc_common_submit(port, port->ctrl_xfer, true), unlock, TAG, "CTRL transfer failed");
 
-    taken = xSemaphoreTake(port->ctrl_done_sem, pdMS_TO_TICKS(CDC_COMMON_CTRL_TIMEOUT_MS));
+    taken = cdc_common_wait_xfer_done(p_cdc_common, port->ctrl_done_sem, pdMS_TO_TICKS(CDC_COMMON_CTRL_TIMEOUT_MS));
     if (!taken) {
         ret = ESP_ERR_TIMEOUT;
         goto unlock;
@@ -1865,12 +2017,15 @@ static void usb_event_cb(const usb_host_client_event_msg_t *event_msg, void *arg
                     ESP_LOGE(TAG, "Resume polling failed: %s", esp_err_to_name(ret));
                 }
             }
+            // Keep close waiting until the user callback returns
+            port->users++;
             xSemaphoreGive(p_cdc_common->open_close_mutex);
             cdc_host_common_port_event_data_t event = {
                 .type = suspended ? CDC_HOST_COMMON_PORT_EVENT_SUSPENDED : CDC_HOST_COMMON_PORT_EVENT_RESUMED,
                 .data.port = (cdc_host_common_port_handle_t)port,
             };
             cdc_common_port_event(port, &event);
+            cdc_common_port_put(port);
         }
         break;
     }

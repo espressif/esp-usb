@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- Added support for `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS`: no private client task is created, and blocking APIs called from the shared event task handle client events while they wait.
+
 ### Fixed
 
 - Synchronize endpoint data toggles before starting transfers when opening an interface, preventing packet loss after reopening.
