@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -349,7 +349,11 @@ static void uac_lib_task(void *arg)
                         .callback = uac_device_callback,
                         .callback_arg = NULL,
                     };
-                    ESP_ERROR_CHECK(uac_host_device_open(&dev_config, &uac_device_handle));
+                    // Don't abort on failed device opening, eg UAC device class 2.0 connected to the UAC host which only supports UAC device class 1.0
+                    if (ESP_OK != uac_host_device_open(&dev_config, &uac_device_handle)) {
+                        ESP_LOGE(TAG, "Failed to open UAC device");
+                        break;
+                    }
                     ESP_ERROR_CHECK(uac_host_get_device_info(uac_device_handle, &dev_info));
                     ESP_LOGI(TAG, "UAC Device connected: SPK");
                     uac_host_printf_device_param(uac_device_handle);

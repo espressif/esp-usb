@@ -29,6 +29,12 @@
 #include "usb/uac_host.h"
 #include "usb/usb_types_ch9.h"
 
+#if CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
+#define UAC_HOST_COMMON_CLIENT_HANDLING_ENABLED 1
+#else
+#define UAC_HOST_COMMON_CLIENT_HANDLING_ENABLED 0
+#endif
+
 // UAC spinlock
 DEFINE_CRIT_SECTION_LOCK_STATIC(uac_lock);
 #define UAC_ENTER_CRITICAL()           esp_os_enter_critical(&uac_lock)
@@ -55,6 +61,9 @@ DEFINE_CRIT_SECTION_LOCK_STATIC(uac_lock);
 #define UAC_GOTO_ON_ERROR(exp, msg) ESP_GOTO_ON_ERROR(exp, fail, TAG, msg)
 
 #define UAC_GOTO_ON_FALSE(exp, err, msg) ESP_GOTO_ON_FALSE((exp), err, fail, TAG, msg)
+
+#define UAC_RESUME_CTRL_RETRIES        3
+#define UAC_RESUME_CTRL_RETRY_DELAY_MS 20
 
 #define UAC_RETURN_ON_ERROR(exp, msg) ESP_RETURN_ON_ERROR((exp), TAG, msg)
 
@@ -182,6 +191,7 @@ typedef struct uac_interface {
     uint32_t packet_frame_size;                /*!< bytes per audio frame (channels × subframe_size) */
     uint32_t packet_size_frac;                 /*!< remainder in frames/second when dividing sample_rate by 1000, i.e. sample_rate % 1000 */
     uint32_t packet_frac_accum;                /*!< running fractional frame accumulator (0..999) */
+    bool ep_freq_set;                          /*!< endpoint sampling frequency programmed successfully since stream start */
     uac_host_device_event_cb_t user_cb;        /*!< Interface application callback */
     void *user_cb_arg;                         /*!< Interface application callback arg */
     RingbufHandle_t ringbuf;                   /*!< Ring buffer for audio data */
@@ -1445,6 +1455,12 @@ static esp_err_t uac_host_interface_suspend(uac_iface_t *iface)
 /**
  * @brief Resume suspended interface, the interface will be in ACTIVE state
  *
+ * Used by both uac_host_device_start() and uac_host_device_resume(). The Set Interface and
+ * endpoint frequency requests are retried up to UAC_RESUME_CTRL_RETRIES times.
+ *
+ * @note If the device keeps NAKing a control request, this function can block for up to
+ *       about UAC_RESUME_CTRL_RETRIES * DEFAULT_CTRL_XFER_TIMEOUT_MS per request (~15 s).
+ *
  * @param[in] iface       Pointer to Interface structure
  * @return esp_err_t
  */
@@ -1463,13 +1479,46 @@ static esp_err_t uac_host_interface_resume(uac_iface_t *iface)
     // memcpy, because of alignment warning
     uac_cs_request_t uac_request = {0};
     memcpy(&uac_request, &usb_request, sizeof(usb_setup_packet_t));
-    UAC_RETURN_ON_ERROR(uac_cs_request_set(iface->parent, &uac_request), "Unable to set Interface alternate");
+    // Some devices (e.g. CSR-based Bluetooth audio dongles) occasionally STALL a control request
+    // right after the stream was suspended. Retry a few times before giving up on the stream.
+    esp_err_t ret = ESP_FAIL;
+    for (int attempt = 1; attempt <= UAC_RESUME_CTRL_RETRIES; attempt++) {
+        ret = uac_cs_request_set(iface->parent, &uac_request);
+        if (ret == ESP_OK) {
+            break;
+        }
+        ESP_LOGW(TAG, "Set Interface %d-%d failed (%s), attempt %d/%d", iface->dev_info.iface_num, iface->cur_alt + 1,
+                 esp_err_to_name(ret), attempt, UAC_RESUME_CTRL_RETRIES);
+        if (attempt < UAC_RESUME_CTRL_RETRIES) {
+            vTaskDelay(pdMS_TO_TICKS(UAC_RESUME_CTRL_RETRY_DELAY_MS));
+        }
+    }
+    UAC_RETURN_ON_ERROR(ret, "Unable to set Interface alternate");
     ESP_LOGI(TAG, "Resume Interface %d-%d", iface->dev_info.iface_num, iface->cur_alt + 1);
     // Set endpoint frequency control
     if (iface->iface_alt[iface->cur_alt].freq_ctrl_supported) {
         ESP_LOGI(TAG, "Set EP %d frequency %"PRIu32, iface->iface_alt[iface->cur_alt].ep_addr & USB_B_ENDPOINT_ADDRESS_EP_NUM_MASK, iface->iface_alt[iface->cur_alt].cur_sampling_freq);
-        UAC_RETURN_ON_ERROR(uac_cs_request_set_ep_frequency(iface, iface->iface_alt[iface->cur_alt].ep_addr,
-                                                            iface->iface_alt[iface->cur_alt].cur_sampling_freq), "Unable to set endpoint frequency");
+        for (int attempt = 1; attempt <= UAC_RESUME_CTRL_RETRIES; attempt++) {
+            ret = uac_cs_request_set_ep_frequency(iface, iface->iface_alt[iface->cur_alt].ep_addr,
+                                                  iface->iface_alt[iface->cur_alt].cur_sampling_freq);
+            if (ret == ESP_OK) {
+                break;
+            }
+            ESP_LOGW(TAG, "Set EP frequency failed (%s), attempt %d/%d", esp_err_to_name(ret), attempt, UAC_RESUME_CTRL_RETRIES);
+            if (attempt < UAC_RESUME_CTRL_RETRIES) {
+                vTaskDelay(pdMS_TO_TICKS(UAC_RESUME_CTRL_RETRY_DELAY_MS));
+            }
+        }
+        if (ret == ESP_OK) {
+            iface->ep_freq_set = true;
+        } else if (iface->ep_freq_set) {
+            // Already programmed earlier in this stream (resume after suspend): the device keeps that rate.
+            ESP_LOGW(TAG, "Keeping previous EP frequency");
+        } else {
+            // First time for this stream (start, or first resume after FLAG_STREAM_SUSPEND_AFTER_START):
+            // the endpoint may still run at its default rate, so this is fatal.
+            UAC_RETURN_ON_ERROR(ret, "Unable to set EP frequency");
+        }
     }
     // for RX, we just submit all the transfers
     if (iface->dev_info.type == UAC_STREAM_RX) {
@@ -2052,11 +2101,13 @@ esp_err_t uac_host_install(const uac_host_driver_config_t *config)
     UAC_RETURN_ON_FALSE(!s_uac_driver, ESP_ERR_INVALID_STATE, "UAC Host driver is already installed");
     UAC_RETURN_ON_INVALID_ARG(config);
     UAC_RETURN_ON_INVALID_ARG(config->callback);
+    const bool host_uses_common_handling = UAC_HOST_COMMON_CLIENT_HANDLING_ENABLED;
 
     if (config->create_background_task) {
         UAC_RETURN_ON_FALSE(config->stack_size != 0, ESP_ERR_INVALID_ARG, "Wrong stack size value");
         UAC_RETURN_ON_FALSE(config->task_priority != 0, ESP_ERR_INVALID_ARG, "Wrong task priority value");
     }
+    UAC_RETURN_ON_FALSE(!(host_uses_common_handling && config->create_background_task), ESP_ERR_INVALID_ARG, "create_background_task must be false in all-clients mode");
 
     uac_driver_t *driver = heap_caps_calloc(1, sizeof(uac_driver_t), MALLOC_CAP_DEFAULT);
     UAC_RETURN_ON_FALSE(driver, ESP_ERR_NO_MEM, "Unable to allocate memory");
@@ -2115,13 +2166,29 @@ esp_err_t uac_host_uninstall(void)
     s_uac_driver->end_client_event_handling = true;
     UAC_EXIT_CRITICAL();
 
-    if (s_uac_driver->event_handling_started) {
-        ESP_ERROR_CHECK(usb_host_client_unblock(s_uac_driver->client_handle));
-        // In case the event handling started, we must wait until it finishes
-        xSemaphoreTake(s_uac_driver->all_events_handled, portMAX_DELAY);
+    // Common mode deregisters directly; per-client mode syncs with the event task only if it was started
+    if (UAC_HOST_COMMON_CLIENT_HANDLING_ENABLED) {
+        esp_err_t ret = usb_host_client_deregister(s_uac_driver->client_handle);
+        // Roll back the uninstall gate if deregistration fails
+        if (ret != ESP_OK) {
+            UAC_ENTER_CRITICAL();
+            s_uac_driver->end_client_event_handling = false;
+            UAC_EXIT_CRITICAL();
+            return ret;
+        }
+    } else {
+        // Wait only if the background event task was started
+        if (s_uac_driver->event_handling_started) {
+            ESP_ERROR_CHECK(usb_host_client_unblock(s_uac_driver->client_handle));
+            // In case the event handling started, we must wait until it finishes
+            xSemaphoreTake(s_uac_driver->all_events_handled, portMAX_DELAY);
+        }
     }
     vSemaphoreDelete(s_uac_driver->all_events_handled);
-    ESP_ERROR_CHECK(usb_host_client_deregister(s_uac_driver->client_handle));
+    // Per-client mode still owns deregistration at this point
+    if (!UAC_HOST_COMMON_CLIENT_HANDLING_ENABLED) {
+        ESP_ERROR_CHECK(usb_host_client_deregister(s_uac_driver->client_handle));
+    }
     free(s_uac_driver);
     s_uac_driver = NULL;
     return ESP_OK;
@@ -2193,6 +2260,10 @@ esp_err_t uac_host_device_open(const uac_host_device_config_t *config, uac_host_
 
 fail:
     if (uac_iface) {
+        // Delete the ringbuffer before the interface struct that owns it is freed
+        if (uac_iface->ringbuf) {
+            vRingbufferDeleteWithCaps(uac_iface->ringbuf);
+        }
         uac_host_interface_delete(uac_iface);
     }
     if (new_device) {
@@ -2200,9 +2271,6 @@ fail:
     }
     if (dev_hdl) {
         usb_host_device_close(s_uac_driver->client_handle, dev_hdl);
-    }
-    if (uac_iface->ringbuf) {
-        vRingbufferDeleteWithCaps(uac_iface->ringbuf);
     }
     return ret;
 }
@@ -2321,6 +2389,9 @@ fail:
 esp_err_t uac_host_handle_events(TickType_t timeout)
 {
     UAC_RETURN_ON_FALSE(s_uac_driver != NULL, ESP_ERR_INVALID_STATE, "UAC Driver is not installed");
+    UAC_RETURN_ON_FALSE(!UAC_HOST_COMMON_CLIENT_HANDLING_ENABLED,
+                        ESP_ERR_INVALID_STATE,
+                        "All-clients handling enabled");
     s_uac_driver->event_handling_started = true;
     esp_err_t ret = usb_host_client_handle_events(s_uac_driver->client_handle, timeout);
     UAC_ENTER_CRITICAL();
@@ -2433,6 +2504,7 @@ esp_err_t uac_host_device_start(uac_host_device_handle_t uac_dev_handle, const u
     iface->packet_size = (sample_rate / 1000) * frame_size;
     iface->packet_size_frac = sample_rate % 1000;
     iface->packet_frac_accum = 0;
+    iface->ep_freq_set = false;
     if (iface->packet_size_frac) {
         ESP_LOGD(TAG, "packet_size %" PRIu32 " / %" PRIu32 " bytes (frame_size=%" PRIu32 "), using fractional accumulator",
                  iface->packet_size, iface->packet_size + frame_size, frame_size);

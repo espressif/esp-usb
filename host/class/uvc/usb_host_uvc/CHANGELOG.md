@@ -5,10 +5,15 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [2.6.1] - 2026-12-01
+
+### Added
+
+- Added support for `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS` with `create_background_task = false` and application-driven `usb_host_common_clients_handle_events()`.
 
 ### Fixed
 
+- Fixed bulk frame corruption when a frame spans multiple maximum-size UVC payloads. The driver now strips the header from every payload, including headers that occur inside a USB transfer, and handles payload boundaries indicated by the negotiated `dwMaxPayloadTransferSize`, short packets, and zero-length packets (https://github.com/espressif/esp-usb/issues/651)
 - Fixed data toggle desync when restarting a bulk stream: `ClearFeature(ENDPOINT_HALT)` on stream stop reinitializes the device endpoint's data toggle to DATA0 (USB 2.0 §9.4.5), so the host-side data toggle is now resynced as well
 - Fixed isochronous streams that delivered no frames because the host stayed on a high-bandwidth alternate setting after probe. The streaming interface is claimed before negotiation, so that first claim can only cap on `MAX_MPS_IN` and takes the largest endpoint the target supports. A camera that then commits a smaller `dwMaxPayloadTransferSize` sees the host on that endpoint and sends nothing: every isochronous packet completes with zero bytes. After probe the driver now selects the alternate setting again from the negotiated payload, before the URBs are sized from the endpoint descriptor. Bulk streams (`bAlternateSetting == 0`) are unchanged (https://github.com/espressif/esp-usb/pull/571)
 - Fixed negotiated payloads of 64 KiB and above being truncated when choosing the streaming alternate setting. The probe result `dwMaxPayloadTransferSize` is a `uint32_t`, but it was passed to the descriptor parser as `uint16_t` (https://github.com/espressif/esp-usb/pull/571)
