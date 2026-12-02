@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2024-2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2024-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -486,9 +486,15 @@ static esp_err_t handle_complete(ext_port_t *ext_port)
             .type = EXT_PORT_PARENT_REQ_PROC_COMPLETED,
         };
 
-        ESP_ERROR_CHECK(p_ext_port_driver->constant.hub_request_cb((ext_port_hdl_t)ext_port,
+        // The parent hub can be going away while its ports are being handled (e.g. after the root port lost power).
+        // The request then fails, but the Hub Driver already handles the failure and releases the hub device.
+        // Nothing to recover on the port side, just print warning.
+        esp_err_t ret = p_ext_port_driver->constant.hub_request_cb((ext_port_hdl_t)ext_port,
                                                                    &data,
-                                                                   p_ext_port_driver->constant.hub_request_cb_arg));
+                                                                   p_ext_port_driver->constant.hub_request_cb_arg);
+        if (ret != ESP_OK) {
+            ESP_LOGW(EXT_PORT_TAG, "Port%d notify parent failed: %s", ext_port->constant.port_num, esp_err_to_name(ret));
+        }
     }
 
     if (has_pending_ports) {
