@@ -52,6 +52,7 @@ extern "C" {
     (setup_pkt_ptr)->wLength = (report_len);  \
 })
 
+// ------------------------------------------------- Macros and Types --------------------------------------------------
 
 /**
  * @brief Mock HID device behavior modes
@@ -63,6 +64,7 @@ extern "C" {
 typedef enum {
     MOCK_HID_DEVICE_MODE_MOUSE_REPORT,  /**< Mouse reports on all interfaces (default) */
     MOCK_HID_DEVICE_MODE_LOOPBACK_ONLY, /**< Loopback interface sends only echoes */
+    MOCK_HID_DEVICE_MODE_LONG_REPORT,   /**< Long mouse reports */
 } mock_hid_device_mode_t;
 
 /**
@@ -72,6 +74,8 @@ typedef enum {
  * SET_REPORT report equals this value; any other SET_REPORT is ignored. Gives host tests a
  * deterministic way to trigger an endpoint STALL; the endpoint is recovered by
  * ClearFeature(ENDPOINT_HALT), which also resets its data toggle.
+ *
+ * @note The value 0xA5 is an arbitrary test-only magic value. It has no USB or HID protocol meaning
  */
 #define MOCK_HID_SET_REPORT_STALL_TRIGGER     0xA5
 
@@ -92,6 +96,15 @@ typedef enum {
 #define MOCK_HID_NUM_ITF        4
 #define MOCK_HID_STRICT_ITF     1
 #define MOCK_HID_LOOPBACK_ITF   0   // Interface with the interrupt OUT endpoint (echoes on its IN endpoint)
+
+/**
+ * @brief Length of the mock's long interrupt IN report in bytes
+ *
+ * Two full MPS (8-byte) packets followed by a 1-byte short packet
+ */
+#define MOCK_HID_LONG_REPORT_LEN              17
+
+// ---------------------------------------------------- Public API -----------------------------------------------------
 
 /**
  * @brief Install the TinyUSB driver and run the mock HID mouse device
