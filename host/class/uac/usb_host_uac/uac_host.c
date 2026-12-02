@@ -111,12 +111,6 @@ static const char *TAG = "uac-host";
 #define VOLUME_DB_MIN                       (-127.9961f)
 #define VOLUME_DB_MAX                       (127.9961f)
 
-// Memory caps of the audio stream ring buffer (Kconfig: UAC_HOST_AUDIO_BUFFER_PSRAM)
-#if CONFIG_UAC_HOST_AUDIO_BUFFER_PSRAM
-#define UAC_RINGBUF_ALLOC_CAPS              (MALLOC_CAP_SPIRAM | MALLOC_CAP_8BIT)
-#else
-#define UAC_RINGBUF_ALLOC_CAPS              (MALLOC_CAP_INTERNAL | MALLOC_CAP_8BIT)
-#endif
 
 /**
  * @brief UAC Device structure.
@@ -2236,8 +2230,9 @@ esp_err_t uac_host_device_open(const uac_host_device_config_t *config, uac_host_
     // Save UAC Interface callback
     uac_iface->user_cb = config->callback;
     uac_iface->user_cb_arg = config->callback_arg;
-    // create a ringbuffer for the incoming/outgoing data
-    uac_iface->ringbuf = xRingbufferCreateWithCaps(config->buffer_size, RINGBUF_TYPE_BYTEBUF, UAC_RINGBUF_ALLOC_CAPS);
+    // create a ringbuffer for the incoming/outgoing data in the requested memory (byte-accessible)
+    const uint32_t ringbuf_caps = (config->buffer_heap_caps ? config->buffer_heap_caps : MALLOC_CAP_DEFAULT) | MALLOC_CAP_8BIT;
+    uac_iface->ringbuf = xRingbufferCreateWithCaps(config->buffer_size, RINGBUF_TYPE_BYTEBUF, ringbuf_caps);
     UAC_GOTO_ON_FALSE(uac_iface->ringbuf, ESP_ERR_NO_MEM, "Unable to create ringbuffer");
     uac_iface->ringbuf_size = config->buffer_size;
     // if the threshold is not set, set it to 25% of the buffer size

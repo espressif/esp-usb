@@ -20,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Added
 
-- Kconfig option `UAC_HOST_AUDIO_BUFFER_PSRAM` (default: disabled) to allocate the stream ring buffer in PSRAM, so larger `buffer_size` values no longer fail with `ESP_ERR_NO_MEM` when internal RAM is scarce.
+- `buffer_heap_caps` field in `uac_host_device_config_t`: memory capabilities for the audio stream ring buffer, passed to `heap_caps_malloc()` (like `frame_heap_caps` in the UVC driver). Set it to `MALLOC_CAP_SPIRAM` to place large buffers in PSRAM, so larger `buffer_size` values no longer fail with `ESP_ERR_NO_MEM` when internal RAM is scarce. `0` keeps `MALLOC_CAP_DEFAULT`.
 
 ## [1.5.0] - 2026-05-14
 
