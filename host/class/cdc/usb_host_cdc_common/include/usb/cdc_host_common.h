@@ -181,7 +181,9 @@ typedef struct {
  *
  * When `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS` is enabled, no task is created. The task that calls
  * this function must also run `usb_host_common_clients_handle_events()` and release the driver. When that task
- * calls a blocking API, the API handles client events itself while it waits.
+ * calls a blocking API, the API handles client events itself while it waits, so callbacks of every registered
+ * client, including this driver, may run inside that call. Do not hold locks that those callbacks also take.
+ * Called from a client callback, blocking APIs return ESP_ERR_INVALID_STATE, and close completes asynchronously.
  *
  * @param[in]  config     Driver configuration, or NULL for defaults (ignored while the driver is already alive).
  * @param[out] driver_ret Returned driver handle. Must not be NULL.
@@ -284,7 +286,8 @@ esp_err_t cdc_host_common_close(cdc_host_common_port_handle_t port);
  *
  * On success, ownership transfers to the driver and the caller must not use the handle again.
  * Resource release completes on the driver task; the last driver release waits for pending closes.
- * With `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS`, it completes on the next open, blocking close or release.
+ * With `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS`, it completes during a later blocking call of this driver,
+ * such as open, close or release.
  * Already dispatched callbacks may still execute after return; the caller must protect their user_arg lifetime.
  *
  * @param[in] port Port handle from @ref cdc_host_common_open.
