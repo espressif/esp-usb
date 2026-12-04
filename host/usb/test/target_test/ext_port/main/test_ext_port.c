@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: CC0-1.0
  */
@@ -104,6 +104,132 @@ TEST_CASE("Port: disconnected", "[low_speed][full_speed][high_speed]")
     // Detach parent hub
     hub_detach();
     // Notify port
+    test_ext_port_gone(port_hdl, GONE_DEVICE_NOT_PRESENT);
+    test_ext_port_delete(port_hdl);
+}
+
+/*
+Test the port handling completion when the parent hub fails the completion request.
+
+Replicates a real state the parent hub goes away while the port handling is in progress (e.g. after the root port lost power).
+The Hub Driver is released and the EXT_PORT_PARENT_REQ_PROC_COMPLETED request fails with ESP_ERR_INVALID_STATE.
+
+Purpose:
+    - Verify the External Port Driver completes the port handling when the parent hub fails the EXT_PORT_PARENT_REQ_PROC_COMPLETED request
+    - Verify the port remains operable afterwards
+
+Procedure:
+    - Attach the hub
+    - Create External Port
+    - Handling the port: NOT_CONFIGURED -> POWERED_OFF -> POWERED_ON
+    - Configure the hub request callback to fail the completion request
+    - Handling the port: POWERED_ON -> DISCONNECTED -> IDLE, the completion request fails
+    - Verify the failed request was delivered to the driver
+    - Detach the hub
+    - Notify the port
+    - Delete the port
+*/
+TEST_CASE("Port: handling complete when parent is gone - empty port", "[ext_port][low_speed][full_speed][high_speed]")
+{
+    hub_attach();
+    uint8_t port_num = hub_get_port_num();
+    TEST_ASSERT_TRUE(TEST_PORT_NUM_EMPTY <= port_num);
+    // Create External Port
+    ext_port_config_t port_config = {
+        .context = (void *) hub_get_context(),
+        .port_num = TEST_PORT_NUM_EMPTY,
+        .port_power_delay_ms = hub_get_port_poweron_delay_ms(),
+    };
+    ext_port_hdl_t port_hdl = test_ext_port_new(&port_config);
+    // After adding the port, it is in POWERED_OFF state
+    test_ext_port_power_on(TEST_PORT_NUM_EMPTY, port_hdl);
+    printf("Handle the disconnected port with the failing parent hub...\n");
+    // The Hub Driver answers with ESP_ERR_INVALID_STATE when the hub is being released
+    test_ext_port_set_hub_request_fail(EXT_PORT_PARENT_REQ_PROC_COMPLETED, ESP_ERR_INVALID_STATE);
+    // The driver must complete the port handling without aborting on the failed request
+    test_ext_port_disconnected(TEST_PORT_NUM_EMPTY, port_hdl);
+    TEST_ASSERT_EQUAL(1, test_ext_port_get_hub_request_fail_count());
+    test_ext_port_set_hub_request_fail(EXT_PORT_PARENT_REQ_PROC_COMPLETED, ESP_OK);
+    // Detach parent hub
+    hub_detach();
+    // Verify that the port is still operable
+    test_ext_port_gone(port_hdl, GONE_DEVICE_NOT_PRESENT);
+    test_ext_port_delete(port_hdl);
+}
+
+/*
+Test the port handling completion when the parent hub fails the completion request, with a device connected.
+
+Same scenario as "Port: handling complete when parent is gone", but for a port with a device
+
+Purpose:
+    - Verify the External Port Driver completes the port handling when the parent hub fails the EXT_PORT_PARENT_REQ_PROC_COMPLETED request
+    - Verify the port remains operable and the child device is still reachable afterwards
+
+Procedure:
+    - Attach the hub
+    - Create External Port
+    - Handling the port: NOT_CONFIGURED -> POWERED_OFF -> POWERED_ON -> CONNECTED
+    - Enumerate the child device
+    - Handling the port: CONNECTED -> IDLE -> DISCONNECTED (imitated)
+    - Configure the hub request callback to fail the completion request
+    - Recycle the port, the completion request fails
+    - Verify the failed request was delivered to the driver
+    - Repower the port and wait for the device connection
+    - Enumerate the child device again
+    - Handling the port: CONNECTED -> IDLE -> DISCONNECTED (imitated)
+    - Recycle the port, the completion request succeeds
+    - Detach the hub
+    - Notify the port
+    - Delete the port
+*/
+TEST_CASE("Port: handling complete when parent is gone - non-empty port", "[ext_port][full_speed][high_speed]")
+{
+    hub_attach();
+    uint8_t port_num = hub_get_port_num();
+    TEST_ASSERT_TRUE(TEST_PORT_NUM_DEVICE_FSHS <= port_num);
+    // Create External Port
+    ext_port_config_t port_config = {
+        .context = (void *) hub_get_context(),
+        .port_num = TEST_PORT_NUM_DEVICE_FSHS,
+        .port_power_delay_ms = hub_get_port_poweron_delay_ms(),
+    };
+    ext_port_hdl_t port_hdl = test_ext_port_new(&port_config);
+    // After adding the port, it is in POWERED_OFF state
+    test_ext_port_power_on(TEST_PORT_NUM_DEVICE_FSHS, port_hdl);
+    // Wait connection
+    usb_speed_t port_speed = test_ext_port_connected(TEST_PORT_NUM_DEVICE_FSHS, port_hdl);
+    printf("Hub port: %s speed device \n", (char *[]) {
+        "Low", "Full", "High"
+    }[port_speed]);
+    // Enumerate device
+    hcd_pipe_handle_t ctrl_pipe = hub_child_create_pipe(port_speed);
+    hub_child_quick_enum(ctrl_pipe, TEST_CHILD_DEVICE_ADDR, TEST_CHILD_DEVICE_CONFIG);
+    hub_child_pipe_free(ctrl_pipe);
+    // Wait disconnection
+    test_ext_port_imitate_disconnection(TEST_PORT_NUM_DEVICE_FSHS, port_hdl);
+    // The Hub Driver answers with ESP_ERR_INVALID_STATE when the hub is being released
+    test_ext_port_set_hub_request_fail(EXT_PORT_PARENT_REQ_PROC_COMPLETED, ESP_ERR_INVALID_STATE);
+    // Recycle the port: the driver must complete the port handling without aborting on the failed request
+    test_ext_port_recycle(port_hdl, RECYCLE_PORT_PRESENT);
+    TEST_ASSERT_EQUAL(1, test_ext_port_get_hub_request_fail_count());
+    test_ext_port_set_hub_request_fail(EXT_PORT_PARENT_REQ_PROC_COMPLETED, ESP_OK);
+    // Repower the port as we use imitation for disconnection. Port state in the External Port Driver is not changed during that.
+    hub_port_power_off(TEST_PORT_NUM_DEVICE_FSHS);
+    hub_port_power_on(TEST_PORT_NUM_DEVICE_FSHS);
+    // Verify that the device is still reachable after the failed request
+    printf("Verify the device is still reachable...\n");
+    port_speed = test_ext_port_connected(TEST_PORT_NUM_DEVICE_FSHS, port_hdl);
+    ctrl_pipe = hub_child_create_pipe(port_speed);
+    hub_child_quick_enum(ctrl_pipe, TEST_CHILD_DEVICE_ADDR, TEST_CHILD_DEVICE_CONFIG);
+    hub_child_pipe_free(ctrl_pipe);
+    // Wait disconnection
+    test_ext_port_imitate_disconnection(TEST_PORT_NUM_DEVICE_FSHS, port_hdl);
+    // Recycle the port, the completion request succeeds now
+    test_ext_port_recycle(port_hdl, RECYCLE_PORT_PRESENT);
+    // Detach hub
+    hub_detach();
+    // Verify that the port is still operable
     test_ext_port_gone(port_hdl, GONE_DEVICE_NOT_PRESENT);
     test_ext_port_delete(port_hdl);
 }

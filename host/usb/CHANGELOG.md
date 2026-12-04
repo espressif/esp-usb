@@ -15,6 +15,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 - Fixed bInterval range check for HS interrupt pipes, restraining the interval to 1..16.
 - Fixed over-reported `actual_num_bytes` for interrupt IN transfers. The software channel halt is asynchronous, so QTDs following a short packet can still execute and receive the device's next data, which was then counted as part of the transfer (https://github.com/espressif/esp-usb/issues/663).
+- Fixed an assertion in the External Port Driver when the parent Hub fails the port-handling completion notification, seen on root port power loss while external Hub ports are being handled (https://github.com/espressif/esp-usb/issues/677).
 
 ## [1.6.1] - 2026-11-13
 
