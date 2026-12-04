@@ -168,6 +168,9 @@ typedef struct {
     uint32_t buffer_threshold;                          /*!< Audio buffer threshold */
     uac_host_device_event_cb_t callback;                /*!< Callback invoked when UAC device event occurs */
     void *callback_arg;                                 /*!< User provided argument passed to callback */
+    uint32_t buffer_heap_caps;                          /*!< Memory capabilities for the audio buffer, passed to heap_caps_malloc().
+                                                             Set to 0 for MALLOC_CAP_DEFAULT. MALLOC_CAP_8BIT is always added.
+                                                             Use MALLOC_CAP_SPIRAM for large buffers when internal RAM is scarce. */
 } uac_host_device_config_t;
 
 /**

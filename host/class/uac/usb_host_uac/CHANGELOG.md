@@ -12,9 +12,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ### Fixed
 
+- Fixed parsing of AS interfaces whose class-specific endpoint descriptor precedes the standard endpoint descriptor (e.g. Jabra Link dongles). Parsing stopped at `EP_GENERAL`, leaving `ep_addr`/`ep_mps` at 0, so every `uac_host_device_start()` failed with "Calculated packet size exceeds endpoint max packet size". Parsing now also stops at the next interface descriptor and keeps the first endpoint of an alternate setting.
+- Clamp `sample_freq_type` to `UAC_FREQ_NUM_MAX` so devices with more discrete sample rates no longer cause an out-of-bounds read of `sample_freq[]`.
 - Reject Feature Unit descriptors with `bControlSize == 0` or `bLength < 7` before dividing by `bControlSize` (BBP 575 open-time divide-by-zero DoS)
 - Retry Set Interface and endpoint sampling-frequency requests when starting or resuming a stream. Some CSR-based Bluetooth audio dongles occasionally STALL these requests right after a suspend. A failed frequency request after the retries is tolerated only on resume, when the rate was already programmed for the current stream.
 - Fixed abort on unsuccessful device opening, which can occur with UAC 2.0 devices.
+
+### Added
+
+- `buffer_heap_caps` field in `uac_host_device_config_t`: memory capabilities for the audio stream ring buffer, passed to `heap_caps_malloc()` (like `frame_heap_caps` in the UVC driver). Set it to `MALLOC_CAP_SPIRAM` to place large buffers in PSRAM, so larger `buffer_size` values no longer fail with `ESP_ERR_NO_MEM` when internal RAM is scarce. `0` keeps `MALLOC_CAP_DEFAULT`.
 
 ## [1.5.0] - 2026-05-14
 
