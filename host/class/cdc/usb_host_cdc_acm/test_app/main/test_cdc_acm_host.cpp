@@ -1553,22 +1553,28 @@ TEST_CASE("large_tx", "[cdc_acm]")
 #define TIMER_LIGHT_SLEEP_WAKEUP_TIME_US (5 * 1000 * 1000) // 5 seconds
 #define LIGHT_SLEEP_NUM_CYCLES           (5)
 
-static void light_sleep_enter_catch_impl(const char *file, int line)
+/**
+ * @brief Enter light sleep, retrying once when the entry is rejected
+ */
+static esp_err_t light_sleep_enter(void)
 {
-    const esp_err_t light_sleep_err = esp_light_sleep_start();
+    esp_err_t light_sleep_err = esp_light_sleep_start();
     if (light_sleep_err == ESP_ERR_SLEEP_REJECT) {
         // Enter light sleep might be rejected, due to the other esp core being in a critical section
         // Let the usb host lib handle current events and try to enter the light sleep again
-        printf("Light sleep rejected, re-entering light sleep");
-        snprintf(err_msg_buf, sizeof(err_msg_buf), "Second light sleep entry error at %s:%d\n", file, line);
+        printf("Light sleep rejected, re-entering light sleep\n");
         taskYIELD();
-        TEST_ASSERT_EQUAL_MESSAGE(ESP_OK, esp_light_sleep_start(), err_msg_buf);
-    } else if (light_sleep_err != ESP_OK) {
-        // Other error occurred
+        light_sleep_err = esp_light_sleep_start();
+    }
+    return light_sleep_err;
+}
+
+static void light_sleep_enter_catch_impl(const char *file, int line)
+{
+    const esp_err_t light_sleep_err = light_sleep_enter();
+    if (light_sleep_err != ESP_OK) {
         snprintf(err_msg_buf, sizeof(err_msg_buf), "Light sleep entry error at %s:%d\n", file, line);
         TEST_ASSERT_EQUAL_MESSAGE(ESP_OK, light_sleep_err, err_msg_buf);
-    } else {
-        // pass
     }
 }
 /**
@@ -1644,32 +1650,55 @@ TEST_CASE("light_sleep", "[cdc_acm][light_sleep]")
 #define EVT_STRESS_IO_DONE              BIT0
 
 static EventGroupHandle_t s_stress_io_event_group = NULL;
+static char s_stress_task_error[96]; // First failure of the light sleep task, empty on success
+
+/**
+ * @brief Receive the expected device event without asserting, for tasks other than the Unity task
+ */
+static bool app_device_event_received(const test_event_t *expected_app_event, TickType_t ticks)
+{
+    test_event_t app_event;
+    return xQueueReceive(app_queue, &app_event, ticks) == pdTRUE && app_event.event_group == CDC_ACM_DEVICE_EVENT &&
+           app_event.device_evt.dev_event_data.type == expected_app_event->device_evt.dev_event_data.type;
+}
 
 /**
  * @brief Enter light sleep repeatedly while CDC stress I/O is running in another task.
+ *
+ * Unity assertions must stay in the Unity task, so failures are reported through s_stress_task_error.
  */
 static void light_sleep_during_io_task(void *arg)
 {
     TaskHandle_t main_task_hdl = (TaskHandle_t)arg;
-    TEST_ASSERT_EQUAL(pdTRUE, ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)));
+    s_stress_task_error[0] = '\0';
+    if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        snprintf(s_stress_task_error, sizeof(s_stress_task_error), "Light sleep task was not started");
+        goto exit;
+    }
     printf("Light sleep stress task started during CDC I/O\n");
 
-    while (!(xEventGroupGetBits(s_stress_io_event_group) & EVT_STRESS_IO_DONE)) {
+    for (int cycle = 0; !(xEventGroupGetBits(s_stress_io_event_group) & EVT_STRESS_IO_DONE); cycle++) {
         const int64_t t_before_us = esp_timer_get_time();
-
-        light_sleep_enter_catch();
-
+        const esp_err_t light_sleep_err = light_sleep_enter();
         const int64_t t_after_us = esp_timer_get_time();
-        const uint32_t wakeup_cause = esp_sleep_get_wakeup_causes();
-        TEST_ASSERT(wakeup_cause & BIT(ESP_SLEEP_WAKEUP_TIMER));
+        if (light_sleep_err != ESP_OK) {
+            snprintf(s_stress_task_error, sizeof(s_stress_task_error), "Light sleep entry error in cycle %d: %s", cycle, esp_err_to_name(light_sleep_err));
+            break;
+        }
+        if (!(esp_sleep_get_wakeup_causes() & BIT(ESP_SLEEP_WAKEUP_TIMER))) {
+            snprintf(s_stress_task_error, sizeof(s_stress_task_error), "Unexpected light sleep wakeup cause in cycle %d", cycle);
+            break;
+        }
         printf("Returned from light sleep, slept %lld ms\n", (t_after_us - t_before_us) / 1000);
 
-        // Suspend event: Light sleep auto suspend
-        wait_for_app_event(&suspend_event, pdMS_TO_TICKS(5000));
-        // Resume event: Submit transfer auto resume
-        wait_for_app_event(&resume_event, pdMS_TO_TICKS(5000));
+        // Suspend event: Light sleep auto suspend; resume event: Submit transfer auto resume
+        if (!app_device_event_received(&suspend_event, pdMS_TO_TICKS(5000)) || !app_device_event_received(&resume_event, pdMS_TO_TICKS(5000))) {
+            snprintf(s_stress_task_error, sizeof(s_stress_task_error), "Suspend/resume event missing in cycle %d", cycle);
+            break;
+        }
     }
 
+exit:
     if (main_task_hdl != NULL) {
         xTaskNotifyGive(main_task_hdl);
     }
@@ -1692,7 +1721,8 @@ TEST_CASE("light_sleep_during_io", "[cdc_acm][light_sleep]")
     TEST_ASSERT_NOT_NULL(s_stress_io_event_group);
 
     TaskHandle_t light_sleep_task_hdl = NULL;
-    TEST_ASSERT_EQUAL(pdTRUE, xTaskCreate(light_sleep_during_io_task, "ls_stress", 4096, (void *)xTaskGetCurrentTaskHandle(), 8, &light_sleep_task_hdl));
+    // Light sleep measures its entry overhead with the per-core cycle counter, while USB sleep callbacks may block
+    TEST_ASSERT_EQUAL(pdTRUE, xTaskCreatePinnedToCore(light_sleep_during_io_task, "ls_stress", 4096, (void *)xTaskGetCurrentTaskHandle(), 8, &light_sleep_task_hdl, portNUM_PROCESSORS - 1));
     TEST_ASSERT_NOT_NULL(light_sleep_task_hdl);
 
     TEST_ASSERT_EQUAL(ESP_OK, esp_sleep_enable_timer_wakeup(STRESS_LIGHT_SLEEP_WAKEUP_US));
@@ -1756,6 +1786,7 @@ TEST_CASE("light_sleep_during_io", "[cdc_acm][light_sleep]")
     TEST_ASSERT_EQUAL(ESP_OK, cdc_acm_host_close(cdc_dev));
     TEST_ASSERT_EQUAL(ESP_OK, cdc_acm_host_uninstall());
     vTaskDelay(20); // Short delay to allow task to be cleaned up
+    TEST_ASSERT_MESSAGE(s_stress_task_error[0] == '\0', s_stress_task_error);
 }
 
 /**
