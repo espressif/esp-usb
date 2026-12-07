@@ -11,4 +11,13 @@ menu "USB Host Layer mock"
             transfer buffer have the following implications:
             - The maximum length of control transfers is limited
             - Device's with configuration descriptors larger than this limit cannot be supported
+
+    choice USB_HOST_CLIENT_EVENT_HANDLING_MODE
+        prompt "Client event handling mode"
+        default USB_HOST_CLIENT_EVENT_HANDLING_PER_CLIENT
+        config USB_HOST_CLIENT_EVENT_HANDLING_PER_CLIENT
+            bool "Per-client handling"
+        config USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
+            bool "One shared handling path for all clients"
+    endchoice
 endmenu
