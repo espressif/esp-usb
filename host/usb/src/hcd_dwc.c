@@ -469,7 +469,7 @@ static inline void cache_sync_data_buffer(pipe_t *pipe, urb_t *urb, bool done)
  * @param mps Endpoint maximum packet size
  * @return Transfer size to program, always a non-zero multiple of MPS
  */
-static inline int buffer_in_xfer_len(int num_bytes, int mps)
+static inline int USB_HOST_ISR_ATTR buffer_in_xfer_len(int num_bytes, int mps)
 {
     const int xfer_len = ((num_bytes + mps - 1) / mps) * mps;
     return (xfer_len > 0) ? xfer_len : mps;     // A zero length IN is still one MPS sized buffer (n > 0)
@@ -503,6 +503,7 @@ static inline bool USB_HOST_ISR_ATTR _slot_can_fill(pipe_t *pipe)
  * - Fill that URB into the inactive slot
  *
  * @note _slot_can_fill() must return true before calling this function
+ * @note This function is always placed in IRAM, independent of CONFIG_USB_HOST_ISR_HANDLER_IN_IRAM.
  *
  * @param pipe Pipe object
  */
@@ -531,6 +532,8 @@ static inline bool USB_HOST_ISR_ATTR _slot_can_exec(pipe_t *pipe)
  * - Must have called _slot_can_exec() before calling this function
  * - Will start the execution of the slot
  *
+ * @note This function is always placed in IRAM, independent of CONFIG_USB_HOST_ISR_HANDLER_IN_IRAM.
+ *
  * @param pipe Pipe object
  */
 static void _slot_exec(pipe_t *pipe);
@@ -545,7 +548,7 @@ static void _slot_exec(pipe_t *pipe);
  * @return true Slot complete
  * @return false Slot not complete
  */
-static inline bool USB_HOST_ISR_ATTR _slot_check_done(pipe_t *pipe);
+static inline bool _slot_check_done(pipe_t *pipe);
 
 /**
  * @brief Verify the result of a completed transfer against USB protocol rules
@@ -593,7 +596,7 @@ static void _slot_exec_cont(pipe_t *pipe);
  * @param urb_slot Slot that has completed
  * @param chan_obj HAL channel object, or NULL if no channel context is available
  */
-static inline void _slot_capture_chan_state(pipe_t *pipe, urb_slot_t *urb_slot, usb_dwc_hal_chan_t *chan_obj)
+static inline void USB_HOST_ISR_ATTR _slot_capture_chan_state(pipe_t *pipe, urb_slot_t *urb_slot, usb_dwc_hal_chan_t *chan_obj)
 {
     // Get descriptor index when the slot stopped execution, only for Descriptor DMA
     // If no channel object available, stop index is 0
@@ -607,7 +610,7 @@ static inline void _slot_capture_chan_state(pipe_t *pipe, urb_slot_t *urb_slot, 
  * @param urb_slot Slot that has completed
  * @param chan_obj HAL channel object, or NULL if no channel context is available
  */
-static inline void _slot_capture_chan_state(pipe_t *pipe, urb_slot_t *urb_slot, usb_dwc_hal_chan_t *chan_obj)
+static inline void USB_HOST_ISR_ATTR _slot_capture_chan_state(pipe_t *pipe, urb_slot_t *urb_slot, usb_dwc_hal_chan_t *chan_obj)
 {
     const bool canceled = urb_slot->status_flags.was_canceled;
     const hcd_pipe_event_t pipe_event = urb_slot->status_flags.pipe_event;
@@ -1171,7 +1174,7 @@ static hcd_port_event_t USB_HOST_ISR_ATTR _intr_hdlr_hprt(port_t *port, usb_dwc_
  * @param chan_obj HAL channel object that reported the error
  * @return hcd_pipe_event_t The resulting pipe event (HCD_PIPE_EVENT_NONE if the transfer was retried)
  */
-static inline hcd_pipe_event_t _channel_hw_error(pipe_t *pipe, usb_dwc_hal_chan_t *chan_obj)
+static inline hcd_pipe_event_t USB_HOST_ISR_ATTR _channel_hw_error(pipe_t *pipe, usb_dwc_hal_chan_t *chan_obj)
 {
     if (!pipe->urb_slot_ring.is_executing) {
         // The channel reported an error with no buffer executing on it. Seen on an ESP32-P4 when a
@@ -1238,7 +1241,7 @@ static inline hcd_pipe_event_t _channel_hw_error(pipe_t *pipe, usb_dwc_hal_chan_
  * @param error_event Pipe event to fail the transfer with
  * @return hcd_pipe_event_t The resulting pipe event
  */
-static inline hcd_pipe_event_t _channel_sw_error(pipe_t *pipe, usb_dwc_hal_chan_t *chan_obj, hcd_pipe_event_t error_event)
+static inline hcd_pipe_event_t USB_HOST_ISR_ATTR _channel_sw_error(pipe_t *pipe, usb_dwc_hal_chan_t *chan_obj, hcd_pipe_event_t error_event)
 {
     pipe->last_event = error_event;
     pipe->state = HCD_PIPE_STATE_HALTED;
@@ -2942,6 +2945,7 @@ static inline void USB_HOST_ISR_ATTR _slot_fill_intr(urb_slot_t *urb_slot, usb_t
  * @param mps Endpoint maximum packet size
  * @param interval Endpoint polling interval
  * @param start_idx Index of the first descriptor in the list
+ * @note This function is always placed in IRAM, independent of CONFIG_USB_HOST_ISR_HANDLER_IN_IRAM.
  */
 static inline void IRAM_ATTR _slot_fill_isoc(urb_slot_t *urb_slot, usb_transfer_t *transfer, bool is_in, int mps, int interval, int start_idx)
 {
@@ -2979,7 +2983,7 @@ static inline void IRAM_ATTR _slot_fill_isoc(urb_slot_t *urb_slot, usb_transfer_
  * @param urb_slot Slot to fill
  * @param transfer Transfer to fill into the slot
  */
-static inline void _slot_fill_ctrl(urb_slot_t *urb_slot, usb_transfer_t *transfer)
+static inline void USB_HOST_ISR_ATTR _slot_fill_ctrl(urb_slot_t *urb_slot, usb_transfer_t *transfer)
 {
     // Get information about the control transfer by analyzing the setup packet (the first 8 bytes of the URB's data)
     usb_setup_packet_t *setup_pkt = (usb_setup_packet_t *)transfer->data_buffer;
@@ -3000,7 +3004,7 @@ static inline void _slot_fill_ctrl(urb_slot_t *urb_slot, usb_transfer_t *transfe
  * @param is_in Whether the endpoint direction is IN
  * @param mps Endpoint maximum packet size
  */
-static inline void _slot_fill_bulk(urb_slot_t *urb_slot, usb_transfer_t *transfer, bool is_in, int mps)
+static inline void USB_HOST_ISR_ATTR _slot_fill_bulk(urb_slot_t *urb_slot, usb_transfer_t *transfer, bool is_in, int mps)
 {
     // A ZLP is only appended for OUT transfers where the flag is set and the transfer size is a non-zero MPS multiple
     const bool zero_len_packet = !is_in
@@ -3020,7 +3024,7 @@ static inline void _slot_fill_bulk(urb_slot_t *urb_slot, usb_transfer_t *transfe
  * @param is_in Whether the endpoint direction is IN
  * @param mps Endpoint maximum packet size
  */
-static inline void _slot_fill_intr(urb_slot_t *urb_slot, usb_transfer_t *transfer, bool is_in, int mps) {}
+static inline void USB_HOST_ISR_ATTR _slot_fill_intr(urb_slot_t *urb_slot, usb_transfer_t *transfer, bool is_in, int mps) {}
 
 /**
  * @brief Fill an isochronous transfer slot with transfer descriptors for buffer DMA mode
@@ -3031,6 +3035,7 @@ static inline void _slot_fill_intr(urb_slot_t *urb_slot, usb_transfer_t *transfe
  * @param mps Endpoint maximum packet size
  * @param interval Endpoint polling interval
  * @param start_idx Index of the first descriptor in the list
+ * @note This function is always placed in IRAM, independent of CONFIG_USB_HOST_ISR_HANDLER_IN_IRAM.
  */
 static inline void IRAM_ATTR _slot_fill_isoc(urb_slot_t *urb_slot, usb_transfer_t *transfer, bool is_in, int mps, int interval, int start_idx) {}
 #endif // DWC_DMA_MODE_DESC
@@ -3126,7 +3131,7 @@ static void IRAM_ATTR _slot_fill(pipe_t *pipe)
  * @param pipe Pipe object
  * @param urb_slot Slot to execute
  */
-static inline void _slot_exec_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     // Set the channel's direction to OUT and PID to 0 respectively for the setup stage
     usb_dwc_hal_chan_set_dir(pipe->chan_obj, false);   // Setup stage is always OUT
@@ -3142,7 +3147,7 @@ static inline void _slot_exec_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
  * @param pipe Pipe object
  * @param urb_slot Slot to execute
  */
-static inline void _slot_exec_isoc(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_isoc(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     urb_slot->status_flags.executing = 1;
     pipe->urb_slot_ring.is_executing = 1;
@@ -3156,7 +3161,7 @@ static inline void _slot_exec_isoc(pipe_t *pipe, urb_slot_t *urb_slot)
  * @param pipe Pipe object
  * @param urb_slot Slot to execute
  */
-static inline void _slot_exec_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     int desc_list_len = (urb_slot->flags.bulk.zero_len_packet) ? XFER_LIST_LEN_BULK : 1;
     urb_slot->status_flags.executing = 1;
@@ -3170,7 +3175,7 @@ static inline void _slot_exec_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
  * @param pipe Pipe object
  * @param urb_slot Slot to execute
  */
-static inline void _slot_exec_intr(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_intr(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     int desc_list_len = (urb_slot->flags.intr.zero_len_packet) ? urb_slot->flags.intr.num_qtds + 1 : urb_slot->flags.intr.num_qtds;
     urb_slot->status_flags.executing = 1;
@@ -3190,7 +3195,7 @@ static inline void _slot_exec_intr(pipe_t *pipe, urb_slot_t *urb_slot)
  * @param urb_slot URB Slot being executed
  * @param stage Control transfer stage
  */
-static inline void _slot_exec_ctrl_stage(pipe_t *pipe, urb_slot_t *urb_slot, ctrl_xfer_stage_t stage)
+static inline void USB_HOST_ISR_ATTR _slot_exec_ctrl_stage(pipe_t *pipe, urb_slot_t *urb_slot, ctrl_xfer_stage_t stage)
 {
     usb_transfer_t *transfer = &urb_slot->urb->transfer;
     usb_dwc_hal_buffer_xfer_t xfer;
@@ -3239,7 +3244,7 @@ static inline void _slot_exec_ctrl_stage(pipe_t *pipe, urb_slot_t *urb_slot, ctr
  * @param pipe Pipe object
  * @param urb_slot Slot to execute
  */
-static inline void _slot_exec_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     urb_slot->status_flags.executing = 1;
     pipe->urb_slot_ring.is_executing = 1;
@@ -3252,7 +3257,7 @@ static inline void _slot_exec_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
  * @param pipe Pipe object
  * @param urb_slot Slot to execute
  */
-static inline void _slot_exec_isoc(pipe_t *pipe, urb_slot_t *urb_slot) {}
+static inline void USB_HOST_ISR_ATTR _slot_exec_isoc(pipe_t *pipe, urb_slot_t *urb_slot) {}
 
 /**
  * @brief Start execution of a bulk transfer in buffer DMA mode
@@ -3266,7 +3271,7 @@ static inline void _slot_exec_isoc(pipe_t *pipe, urb_slot_t *urb_slot) {}
  * @param pipe Pipe object
  * @param urb_slot Slot to execute
  */
-static inline void _slot_exec_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     usb_transfer_t *transfer = &urb_slot->urb->transfer;
     const bool is_in = pipe->ep_char.bEndpointAddress & USB_B_ENDPOINT_ADDRESS_EP_DIR_MASK;
@@ -3294,7 +3299,7 @@ static inline void _slot_exec_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
  * @param pipe Pipe object
  * @param urb_slot Slot to execute
  */
-static inline void _slot_exec_intr(pipe_t *pipe, urb_slot_t *urb_slot) {}
+static inline void USB_HOST_ISR_ATTR _slot_exec_intr(pipe_t *pipe, urb_slot_t *urb_slot) {}
 
 #endif // DWC_DMA_MODE_DESC
 
@@ -3338,7 +3343,7 @@ static void IRAM_ATTR _slot_exec(pipe_t *pipe)
  * @param urb_slot Slot being executed
  * @return Next control transfer stage
  */
-static inline ctrl_xfer_stage_t _slot_exec_cont_ctrl_next_stage(urb_slot_t *urb_slot)
+static inline ctrl_xfer_stage_t USB_HOST_ISR_ATTR _slot_exec_cont_ctrl_next_stage(urb_slot_t *urb_slot)
 {
     assert(urb_slot->flags.ctrl.cur_stg != CTRL_XFER_STAGE_STATUS);
     if (urb_slot->flags.ctrl.cur_stg == CTRL_XFER_STAGE_SETUP) {
@@ -3356,7 +3361,7 @@ static inline ctrl_xfer_stage_t _slot_exec_cont_ctrl_next_stage(urb_slot_t *urb_
  * @param pipe Pipe object
  * @param usb_slot Slot being executed
  */
-static inline void _slot_exec_cont_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_cont_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     const ctrl_xfer_stage_t next_stage = _slot_exec_cont_ctrl_next_stage(urb_slot);
     bool next_dir_is_in;
@@ -3393,7 +3398,7 @@ static inline void _slot_exec_cont_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
  * @param pipe Pipe object
  * @param urb_slot Slot being executed
  */
-static inline void _slot_exec_cont_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_cont_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     const ctrl_xfer_stage_t next_stage = _slot_exec_cont_ctrl_next_stage(urb_slot);
     if (urb_slot->flags.ctrl.cur_stg == CTRL_XFER_STAGE_DATA) {  // Just finished data stage
@@ -3424,7 +3429,7 @@ static inline void _slot_exec_cont_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
  * @param pipe Pipe object
  * @param urb_slot Slot being executed
  */
-static inline void _slot_exec_cont_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_exec_cont_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     assert(urb_slot->flags.bulk.zero_len_packet);
     assert(urb_slot->flags.bulk.cur_stg == BULK_XFER_STAGE_DATA);
@@ -3481,7 +3486,7 @@ static void USB_HOST_ISR_ATTR _slot_exec_cont(pipe_t *pipe)
  * @return true Slot complete
  * @return false Slot not complete
  */
-static inline bool _slot_check_done_ctrl(pipe_t *pipe)
+static inline bool USB_HOST_ISR_ATTR _slot_check_done_ctrl(pipe_t *pipe)
 {
     // The HW can't handle two transactions with preamble in one frame.
     // TODO: IDF-12986
@@ -3502,7 +3507,7 @@ static inline bool _slot_check_done_ctrl(pipe_t *pipe)
  * @return true Slot complete
  * @return false Slot not complete
  */
-static inline bool _slot_check_done_bulk(pipe_t *pipe)
+static inline bool USB_HOST_ISR_ATTR _slot_check_done_bulk(pipe_t *pipe)
 {
     urb_slot_t *slot_inflight = pipe->urb_slots[pipe->urb_slot_ring.rd_idx];
     // A bulk OUT slot that requires a ZLP has an extra stage after the data stage.
@@ -3512,7 +3517,7 @@ static inline bool _slot_check_done_bulk(pipe_t *pipe)
 }
 #endif // DWC_DMA_MODE_BUFFER
 
-static inline bool _slot_check_done(pipe_t *pipe)
+static inline bool USB_HOST_ISR_ATTR _slot_check_done(pipe_t *pipe)
 {
     switch (pipe->ep_char.type) {
     case USB_DWC_XFER_TYPE_CTRL:
@@ -3533,7 +3538,7 @@ static inline bool _slot_check_done(pipe_t *pipe)
 
 
 #if DWC_DMA_MODE_DESC
-static inline hcd_pipe_event_t _slot_verify_result(pipe_t *pipe)
+static inline hcd_pipe_event_t USB_HOST_ISR_ATTR _slot_verify_result(pipe_t *pipe)
 {
     return HCD_PIPE_EVENT_NONE;     // The core reports protocol errors via channel interrupts and qTD status
 }
@@ -3546,7 +3551,7 @@ static inline hcd_pipe_event_t _slot_verify_result(pipe_t *pipe)
  * @return HCD_PIPE_EVENT_ERROR_OVERFLOW if the IN data stage returned more data than was requested,
            HCD_PIPE_EVENT_NONE otherwise
  */
-static inline hcd_pipe_event_t _slot_verify_result_ctrl(pipe_t *pipe)
+static inline hcd_pipe_event_t USB_HOST_ISR_ATTR _slot_verify_result_ctrl(pipe_t *pipe)
 {
     urb_slot_t *slot_inflight = pipe->urb_slots[pipe->urb_slot_ring.rd_idx];
     // Only an IN data stage can overrun. Its result was captured by _slot_exec_cont_ctrl() when that stage completed
@@ -3567,7 +3572,7 @@ static inline hcd_pipe_event_t _slot_verify_result_ctrl(pipe_t *pipe)
  * @return HCD_PIPE_EVENT_ERROR_OVERFLOW if an IN transfer returned more data than was requested,
            HCD_PIPE_EVENT_NONE otherwise
  */
-static inline hcd_pipe_event_t _slot_verify_result_bulk(pipe_t *pipe)
+static inline hcd_pipe_event_t USB_HOST_ISR_ATTR _slot_verify_result_bulk(pipe_t *pipe)
 {
     // Get transfer direction from EP characteristics
     const bool is_in = pipe->ep_char.bEndpointAddress & USB_B_ENDPOINT_ADDRESS_EP_DIR_MASK;
@@ -3587,7 +3592,7 @@ static inline hcd_pipe_event_t _slot_verify_result_bulk(pipe_t *pipe)
     return HCD_PIPE_EVENT_NONE;
 }
 
-static inline hcd_pipe_event_t _slot_verify_result(pipe_t *pipe)
+static inline hcd_pipe_event_t USB_HOST_ISR_ATTR _slot_verify_result(pipe_t *pipe)
 {
     switch (pipe->ep_char.type) {
     case USB_DWC_XFER_TYPE_CTRL:
@@ -3762,7 +3767,7 @@ static inline void USB_HOST_ISR_ATTR _slot_parse_isoc(urb_slot_t *urb_slot, bool
  *
  * @param urb_slot Slot to parse
  */
-static inline void _slot_parse_ctrl(urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_parse_ctrl(urb_slot_t *urb_slot)
 {
     usb_transfer_t *transfer = &urb_slot->urb->transfer;
     // Update URB's actual number of bytes
@@ -3781,7 +3786,7 @@ static inline void _slot_parse_ctrl(urb_slot_t *urb_slot)
  *
  * @param urb_slot Slot to parse
  */
-static inline void _slot_parse_bulk(urb_slot_t *urb_slot)
+static inline void USB_HOST_ISR_ATTR _slot_parse_bulk(urb_slot_t *urb_slot)
 {
     usb_transfer_t *transfer = &urb_slot->urb->transfer;
     transfer->actual_num_bytes = (int)urb_slot->flags.bulk.actual_bytes;
@@ -3795,7 +3800,7 @@ static inline void _slot_parse_bulk(urb_slot_t *urb_slot)
  * @param is_in Whether the endpoint direction is IN
  * @param mps Endpoint maximum packet size
  */
-static inline void _slot_parse_intr(urb_slot_t *urb_slot, bool is_in, int mps) {}
+static inline void USB_HOST_ISR_ATTR _slot_parse_intr(urb_slot_t *urb_slot, bool is_in, int mps) {}
 
 /**
  * @brief Parse a completed isochronous transfer in buffer DMA mode
@@ -3803,7 +3808,7 @@ static inline void _slot_parse_intr(urb_slot_t *urb_slot, bool is_in, int mps) {
  * @param urb_slot Slot to parse
  * @param is_in Whether the endpoint direction is IN
  */
-static inline void _slot_parse_isoc(urb_slot_t *urb_slot, bool is_in) {}
+static inline void USB_HOST_ISR_ATTR _slot_parse_isoc(urb_slot_t *urb_slot, bool is_in) {}
 
 #endif // DWC_DMA_MODE_DESC
 

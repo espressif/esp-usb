@@ -8,6 +8,12 @@ entries:
     if USB_HOST_ISR_HANDLER_IN_IRAM = y:
         usb_dwc_hal:usb_dwc_hal_decode_intr (noflash)
         usb_dwc_hal:usb_dwc_hal_get_chan_pending_intr (noflash)
-        usb_dwc_hal:usb_dwc_hal_chan_decode_intr (noflash)
-        usb_dwc_hal:usb_dwc_hal_chan_activate (noflash)
         usb_dwc_hal:usb_dwc_hal_port_enable (noflash)
+        if USB_HOST_DMA_MODE_DESC = y:
+            usb_dwc_hal:usb_dwc_hal_chan_decode_intr (noflash)
+            usb_dwc_hal:usb_dwc_hal_chan_activate (noflash)
+        if USB_HOST_DMA_MODE_BUFFER = y:
+            usb_dwc_hal:usb_dwc_hal_chan_decode_intr_buffer_dma (noflash)
+            usb_dwc_hal:usb_dwc_hal_chan_activate_buffer (noflash)
+            usb_dwc_hal:usb_dwc_hal_chan_get_buffer_result (noflash)
+            usb_dwc_hal:usb_dwc_hal_chan_retry_buffer (noflash)
