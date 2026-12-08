@@ -1112,6 +1112,8 @@ static bool set_next_stage(bool last_stage_pass)
         if (stage_skip) {
             // Loop back around to get the next stage again
             last_stage = next_stage;
+            // Count skipped stage as passed
+            last_stage_pass = true;
         } else {
             break;
         }
