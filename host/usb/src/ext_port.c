@@ -284,10 +284,6 @@ static esp_err_t port_set_feature(ext_port_t *ext_port, const usb_hub_port_featu
         // PowerOn to PowerGood delay for port
         vTaskDelay(pdMS_TO_TICKS(ext_port->constant.power_on_delay_ms));
         break;
-    case USB_FEATURE_PORT_RESET:
-        // Port has reset, give the port some time to recover
-        vTaskDelay(pdMS_TO_TICKS(EXT_PORT_RESET_RECOVERY_DELAY_MS));
-        break;
     default:
         break;
     }
@@ -604,6 +600,9 @@ static bool handle_port_changes(ext_port_t *ext_port)
         need_processing = true;
     } else if (port_has_finished_reset(ext_port)) {
         if (port_has_connection(ext_port)) {
+            // The hub has stopped driving reset: give the device its reset recovery time (USB 2.0 7.1.7.3)
+            // before it is addressed
+            vTaskDelay(pdMS_TO_TICKS(EXT_PORT_RESET_RECOVERY_DELAY_MS));
             ext_port->state = USB_PORT_STATE_ENABLED;
         }
         port_clear_feature(ext_port, USB_FEATURE_C_PORT_RESET);
