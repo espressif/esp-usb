@@ -868,8 +868,10 @@ TEST_CASE("Test HCD interrupt pipe HFNUM rollover", "[intr][tinyusb_mock]")
     test_hcd_wait_for_disconn(port_hdl, false);
 }
 
-#define STRICT_INTERVAL_PACKET_COUNT     16
-#define STRICT_INTERVAL_MAX_HFNUM_DELTA  (STRICT_INTERVAL_PACKET_COUNT + 8)
+#define STRICT_INTERVAL_PACKET_COUNT     16 // Packets in the strict bInterval 1 URB
+#define STRICT_INTERVAL_HFNUM_TOLERANCE  8  // (Micro)frames of tolerance on the expected HFNUM delta, absorbing ISR latency
+/** Largest HFNUM delta when the device never NAKs: one packet per (micro)frame plus tolerance */
+#define STRICT_INTERVAL_MAX_HFNUM_DELTA  (STRICT_INTERVAL_PACKET_COUNT + STRICT_INTERVAL_HFNUM_TOLERANCE)
 
 DEFINE_CRIT_SECTION_LOCK_STATIC(s_strict_sof_stress_lock);
 static TaskHandle_t s_strict_sof_test_task;
@@ -899,28 +901,38 @@ static void strict_sof_stress_task(void *arg)
     vTaskDelete(NULL);
 }
 
-/*
-Test HCD bInterval 1 scheduling
-Purpose:
-    - Transfer a sequence of full packets from the strict bInterval-1 HID endpoint
-    - Verify they complete within the expected number of USB frames/microframes
-
-The strict mock endpoint queues its next full report from its report-complete callback. This
-keeps an IN packet available for every host poll, so the HFNUM delta reflects host scheduling.
-*/
-TEST_CASE("Test HCD interrupt pipe bInterval 1 scheduling", "[intr][tinyusb_mock]")
+/**
+ * @brief Check strict bInterval 1 interrupt IN scheduling
+ *
+ * Enqueues a 16-packet URB to the strict bInterval 1 EP while the stress task blocks interrupts, checks the HFNUM delta.
+ * - non-STRICT_NAK device mode the device never NAKs and every packet must be serviced in the following (micro)frame.
+ * - STRICT_NAK_<delay> device mode the mock holds its strict FIFO empty for <delay> (micro)frames per re-queue,
+ * every inter-packet gap contains <delay> NAKed polls.
+ * The measurement's lower window bound proves the device NAKed.
+ * The upper bound proves the host retried at the next (micro)frame after each NAK.
+ *
+ * @param[in] device_mode Mock device mode to arm (MOCK_HID_DEVICE_MODE_MOUSE_REPORT: no NAKs)
+ */
+static hcd_port_handle_t test_hcd_intr_strict_binterval1_run(mock_hid_device_mode_t device_mode)
 {
     usb_speed_t port_speed = test_hcd_wait_for_conn(port_hdl);
     hcd_pipe_handle_t default_pipe = test_hcd_pipe_alloc(port_hdl, NULL, 0, port_speed);
     uint8_t dev_addr = test_hcd_enum_device(default_pipe);
+    const dev_hid_info_t *hid_info = dev_hid_get_info(DEV_HID_STRICT_ITF);
     const usb_ep_desc_t *in_ep_desc = dev_hid_get_in_ep_desc(port_speed, DEV_HID_STRICT_ITF);
     const int mps = USB_EP_DESC_GET_MPS(in_ep_desc);
     hcd_pipe_handle_t intr_pipe = test_hcd_pipe_alloc(port_hdl, in_ep_desc, dev_addr, port_speed);
     urb_t *urb = test_hcd_alloc_urb(0, STRICT_INTERVAL_PACKET_COUNT * mps);
     urb->transfer.num_bytes = STRICT_INTERVAL_PACKET_COUNT * mps;
+    urb_t *ctrl_urb = test_hcd_alloc_urb(0, sizeof(usb_setup_packet_t) + hid_info->report_len);
 
     // Let the strict endpoint's task queue its first report before the initial poll.
     vTaskDelay(pdMS_TO_TICKS(20));
+
+    if (MOCK_HID_DEVICE_MODE_IS_STRICT_NAK(device_mode)) {
+        // Arm the NAK mode: the device holds each re-queue, NAKing the polls in between
+        test_hcd_hid_set_device_mode(default_pipe, ctrl_urb, hid_info, MOCK_HID_SET_REPORT_MODE_TRIGGER, device_mode);
+    }
 
     // Create stress task
     ulTaskNotifyTake(pdTRUE, 0); // Clear any stale task notification before using it for stress completion.
@@ -944,17 +956,86 @@ TEST_CASE("Test HCD interrupt pipe bInterval 1 scheduling", "[intr][tinyusb_mock
     const uint32_t completion_hfnum = usb_dwc_ll_hfnum_get_frame_num(USB_DWC_LL_GET_HW(TEST_PORT_NUM));
     const uint32_t hfnum_delta = (completion_hfnum - start_hfnum) & (USB_DWC_LL_HFNUM_FRAME_COUNT - 1);
 
-    ESP_LOGI(TAG, "HFNUM start: %d, HFNUM stop: %d, HFNUM delta: %d packets serviced: %d", start_hfnum, completion_hfnum, hfnum_delta, STRICT_INTERVAL_PACKET_COUNT);
-    TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(STRICT_INTERVAL_MAX_HFNUM_DELTA, hfnum_delta,
-                                      "bInterval 1 packets were not serviced every USB (micro)frame");
+    if (!MOCK_HID_DEVICE_MODE_IS_STRICT_NAK(device_mode)) {
+        // Mock device does not NAK
+        ESP_LOGI(TAG, "HFNUM start: %d, HFNUM stop: %d, HFNUM delta: %d (max %d) packets serviced: %d",
+                 start_hfnum, completion_hfnum, hfnum_delta, STRICT_INTERVAL_MAX_HFNUM_DELTA, STRICT_INTERVAL_PACKET_COUNT);
+        TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(STRICT_INTERVAL_MAX_HFNUM_DELTA, hfnum_delta, "bInterval 1 packets were not serviced every USB (micro)frame");
+    } else {
+        // Mock device does NAK
+        const uint32_t nak_frames = device_mode;    // STRICT_NAK_<delay> enumerates to <delay>
+        //  Example with MOCK_HID_DEVICE_MODE_STRICT_NAK_3 → nak_frames = 3.
+        //  The device ACKs a poll, then holds its FIFO empty for 3 µframes (counted in SOFs):
+        //  µframe:   0      +1     +2     +3         +4
+        //            │      │      │      │          │
+        //  poll:     ACK →  NAK    NAK    race ──→   ACK
+        //            │             │      │          │
+        //  FIFO:     empty  empty  empty  refill at +375 µs
+        //
+        //  • Polls at +1, +2: guaranteed NAK (refill hasn't happened).
+        //  • Poll at +3: races the refill — IN token may arrive just before or just after the FIFO is refilled.
+        //    • Race won → ACK at +3 → gap = 3 frames.
+        //    • Race lost → NAK at +3, ACK at +4 → gap = 4 frames.
+
+        // Lower bound: ideal minimum (every gap at nak_frames) -1 frame for HFNUM sampling quantization
+        const uint32_t delta_min = (STRICT_INTERVAL_PACKET_COUNT - 1) * nak_frames - 1;
+        // Upper bound: ideal maximum (every boundary race lost) + tolerance for the stress task's interrupt blocking
+        const uint32_t delta_max = (STRICT_INTERVAL_PACKET_COUNT - 1) * (nak_frames + 1) + STRICT_INTERVAL_HFNUM_TOLERANCE;
+        ESP_LOGI(TAG, "NAK delay %d frames: HFNUM start: %d, HFNUM stop: %d, HFNUM delta: %d (expected %d..%d) packets serviced: %d",
+                 nak_frames, start_hfnum, completion_hfnum, hfnum_delta, delta_min, delta_max, STRICT_INTERVAL_PACKET_COUNT);
+        TEST_ASSERT_GREATER_OR_EQUAL_MESSAGE(delta_min, hfnum_delta, "URB completed too fast: the device did not NAK any poll");
+        TEST_ASSERT_LESS_OR_EQUAL_MESSAGE(delta_max, hfnum_delta, "bInterval 1 polling did not resume at the next USB (micro)frame after a NAK");
+    }
     TEST_ASSERT_EQUAL_PTR(urb, hcd_urb_dequeue(intr_pipe));
     TEST_HCD_EXPECT_TRANSFER_STATUS(urb, USB_TRANSFER_STATUS_COMPLETED);
     TEST_ASSERT_EQUAL(STRICT_INTERVAL_PACKET_COUNT * mps, urb->transfer.actual_num_bytes);
 
+    test_hcd_free_urb(ctrl_urb);
     test_hcd_free_urb(urb);
     test_hcd_pipe_free(intr_pipe);
     test_hcd_pipe_free(default_pipe);
+    return port_hdl;
+}
+
+/*
+Test HCD bInterval 1 scheduling
+Purpose:
+    - Transfer a sequence of full packets from the strict bInterval 1 HID endpoint
+    - Verify they complete within the expected number of USB frames/microframes
+
+The strict mock endpoint queues its next full report from its report-complete callback. This
+keeps an IN packet available for every host poll, so the HFNUM delta reflects host scheduling.
+*/
+TEST_CASE("Test HCD interrupt pipe bInterval 1 scheduling", "[intr][tinyusb_mock]")
+{
+    hcd_port_handle_t port_hdl = test_hcd_intr_strict_binterval1_run(MOCK_HID_DEVICE_MODE_MOUSE_REPORT);
     test_hcd_wait_for_disconn(port_hdl, false);
+}
+
+/*
+Test HCD bInterval 1 scheduling with device NAKs
+Purpose:
+    - Same as the bInterval 1 scheduling test, but the device NAKs polls between reports
+      (MOCK_HID_DEVICE_MODE_STRICT_NAK_<delay> modes) with several re-queue delays
+    - Verify the host keeps polling every (micro)frame after a NAK for each delay
+*/
+TEST_CASE("Test HCD interrupt pipe bInterval 1 scheduling with NAKs", "[intr][tinyusb_mock]")
+{
+    const mock_hid_device_mode_t nak_modes[] = {
+        MOCK_HID_DEVICE_MODE_STRICT_NAK_3,
+        MOCK_HID_DEVICE_MODE_STRICT_NAK_5,
+        MOCK_HID_DEVICE_MODE_STRICT_NAK_7,
+    };
+    for (size_t i = 0; i < sizeof(nak_modes) / sizeof(nak_modes[0]); i++) {
+        test_hcd_intr_strict_binterval1_run(nak_modes[i]);
+        test_hcd_wait_for_disconn(port_hdl, false);
+        if (i + 1 < sizeof(nak_modes) / sizeof(nak_modes[0])) {
+            // A port power-cycle alone does not produce a new CONNECTION event; do the full
+            // HCD + PHY teardown/setup between iterations, exactly as between test cases.
+            test_hcd_teardown(port_hdl);
+            port_hdl = test_hcd_setup();
+        }
+    }
 }
 
 #define CADENCE_URB_ITERS           8                           // URB completions per swept bInterval (span = iters-1 gaps)

@@ -1142,6 +1142,85 @@ static usb_speed_t USB_HOST_ISR_ATTR get_usb_port_speed(usb_dwc_speed_t priv)
     }
 }
 
+// ------------------------------------------- Buffer DMA SW Scheduler -------------------------------------------
+
+#if DWC_DMA_MODE_BUFFER
+/**
+ * @brief Arm a periodic (INTR) pipe's channel for its next (micro)frame transaction, in buffer DMA mode
+ *
+ * The transaction is always armed for the following (micro)frame. This avoids relying on a controller-specific estimates
+ * to decide whether the current frame can still be used.
+ *
+ * Linux DWC2 instead calculates the remaining bus budget and selects the current frame only when that calculation says
+ * it is feasible. This Buffer DMA path structurally selects the next frame. The selected service tick is saved so
+ * subsequent packets remain spaced by bInterval.
+ *
+ * @param pipe Pipe object (must be an INTR pipe, Buffer DMA mode, with an in-flight, not-yet-done slot)
+ * @param urb_slot The in-flight slot
+ */
+static inline void _slot_arm_intr(pipe_t *pipe, urb_slot_t *urb_slot)
+{
+    usb_transfer_t *transfer = &urb_slot->urb->transfer;
+    const int mps = pipe->ep_char.mps;
+    // remaining is never negative: flags.intr.actual_bytes only advances on completed packets, never past num_bytes.
+    // remaining == 0 only happens when a trailing OUT ZLP is still due: _slot_check_done_intr()
+    const int remaining = transfer->num_bytes - (int)urb_slot->flags.intr.actual_bytes;
+    const int pkt_len = (remaining < mps) ? remaining : mps;    // Short packet, ZLP, or full MPS packet
+    urb_slot->flags.intr.cur_pkt_len = pkt_len;
+
+    /*
+     * Buffer DMA HCDMA address must be DWORD aligned (HAL-asserted), so the re-arm address: data_buffer + actual_bytes
+     * below stays aligned. That is guaranteed by the completion path: a transfer whose next re-arm would be misaligned
+     * (a non-DWORD-aligned MPS EP that did not short-packet-terminate) is failed when its last packet completes,
+     * before it can reach this point: _slot_can_cont().
+     * HID and CDC-ACM drivers submit one-MPS interrupt URBs, so they never reach a re-arm here.
+     */
+    const usb_dwc_hal_buffer_xfer_t xfer = {
+        .buf = transfer->data_buffer + urb_slot->flags.intr.actual_bytes,
+        .len = pkt_len,
+    };
+
+    // Select the following (micro)frame, save it as the actual service tick, then arm the channel for that parity.
+    const uint32_t current_frame = usb_dwc_hal_port_get_cur_frame_num(pipe->port->hal);
+    const bool is_odd_frame = (current_frame + 1) & 1;
+    pipe->last_service_tick = pipe->port->sof_tick + 1;
+    usb_dwc_hal_chan_set_odd_frame(pipe->chan_obj, is_odd_frame);
+    usb_dwc_hal_chan_activate_buffer(pipe->port->hal, pipe->chan_obj, &xfer);
+}
+
+/**
+ * @brief Service the periodic (INTR) Buffer DMA schedule on a Start Of Frame (SOF) interrupt
+ * @note This is the software equivalent of the hardware frame-list scheduler used in Scatter/Gather DMA mode,
+ * which Buffer DMA does not have (DWC_otg programming guide §5.2 vs §6.5).
+ *
+ * Scans the port's active pipes for INTR pipes that have an in-flight transfer waiting for its next scheduled
+ * (micro)frame, and arms those that are now due.
+ *
+ * @param port Port object
+ */
+static void _sw_frame_list_scheduler(port_t *port)
+{
+    if (port->num_pipes_intr_active == 0) {
+        return;  // No pipe needs servicing; SOF should already be disabled in this case
+    }
+    pipe_t *pipe;
+    TAILQ_FOREACH(pipe, &port->pipes_active_tailq, tailq_entry) {
+        if (pipe->ep_char.type != USB_DWC_XFER_TYPE_INTR
+                || pipe->state != HCD_PIPE_STATE_ACTIVE
+                || !pipe->urb_slot_ring.is_executing
+                || usb_dwc_hal_chan_is_active(pipe->chan_obj)) {
+            continue;  // Not a periodic pipe, halted/suspended/deferred, nothing in-flight, or already armed
+        }
+        const uint32_t next_service_tick = port->sof_tick + 1;
+        // The largest deadline distance is the 32768-microframe HS bInterval, well within the signed-delta range.
+        if ((int32_t)(next_service_tick - pipe->next_due_tick) < 0) {
+            continue;  // The next service frame is not due yet
+        }
+        _slot_arm_intr(pipe, pipe->urb_slots[pipe->urb_slot_ring.rd_idx]);
+    }
+}
+#endif // DWC_DMA_MODE_BUFFER
+
 // ----------------- Interrupt Handlers --------------------
 
 /**
@@ -1253,14 +1332,20 @@ static inline hcd_pipe_event_t _channel_hw_error(pipe_t *pipe, usb_dwc_hal_chan_
          * - FrmOvrun is not a failure either (the host could not service the transaction in time), but does NOT reset the XactErr streak.
          * - XactErr uses the same bounded retry count as non-periodic transfers.
          * In all three cases, "retry" means re-arming the SAME packet (nothing was consumed on failure) at the
-         * endpoint's next scheduled (micro)frame rather than immediately. The actual re-arm is performed by
-         * _sw_frame_list_scheduler() once due; here we only defer it.
+         * endpoint's next scheduled (micro)frame rather than immediately. The re-arm is performed by
+         * _sw_frame_list_scheduler() once due, or pre-armed in the case that next (micro)frame is bInterval 1.
          */
         switch (chan_error) {
         case USB_DWC_HAL_CHAN_ERROR_NAK:
         case USB_DWC_HAL_CHAN_ERROR_DATA_TGL:
             pipe->xact_err_cnt = 0;
             pipe->next_due_tick = pipe->last_service_tick + pipe->ep_char.periodic.interval;    // NO data (yet, if NAK), deadline advances in binterval ahead
+            // For bInterval 1 the next service is the following (micro)frame, pre-arm now to preserve the polling:
+            // (same as the ACK path: _slot_exec_cont_intr()), the same packet is retried.
+            // Waiting for the SOF scheduler would arm one (micro)frame too late, making the host poll every 2nd (micro)frame after a NAK.
+            if ((int32_t)((pipe->port->sof_tick + 1) - pipe->next_due_tick) >= 0) {
+                _slot_arm_intr(pipe, pipe->urb_slots[pipe->urb_slot_ring.rd_idx]);
+            }
             return HCD_PIPE_EVENT_NONE;
         case USB_DWC_HAL_CHAN_ERROR_FRM_OVERRUN:
             pipe->next_due_tick = pipe->last_service_tick + pipe->ep_char.periodic.interval;
@@ -1423,83 +1508,6 @@ static hcd_pipe_event_t USB_HOST_ISR_ATTR _intr_hdlr_chan(pipe_t *pipe, usb_dwc_
     }
     return event;
 }
-
-#if DWC_DMA_MODE_BUFFER
-/**
- * @brief Arm a periodic (INTR) pipe's channel for its next (micro)frame transaction, in buffer DMA mode
- *
- * The transaction is always armed for the following (micro)frame. This avoids relying on a controller-specific estimates
- * to decide whether the current frame can still be used.
- *
- * Linux DWC2 instead calculates the remaining bus budget and selects the current frame only when that calculation says
- * it is feasible. This Buffer DMA path structurally selects the next frame. The selected service tick is saved so
- * subsequent packets remain spaced by bInterval.
- *
- * @param pipe Pipe object (must be an INTR pipe, Buffer DMA mode, with an in-flight, not-yet-done slot)
- * @param urb_slot The in-flight slot
- */
-static inline void _slot_arm_intr(pipe_t *pipe, urb_slot_t *urb_slot)
-{
-    usb_transfer_t *transfer = &urb_slot->urb->transfer;
-    const int mps = pipe->ep_char.mps;
-    // remaining is never negative: flags.intr.actual_bytes only advances on completed packets, never past num_bytes.
-    // remaining == 0 only happens when a trailing OUT ZLP is still due: _slot_check_done_intr()
-    const int remaining = transfer->num_bytes - (int)urb_slot->flags.intr.actual_bytes;
-    const int pkt_len = (remaining < mps) ? remaining : mps;    // Short packet, ZLP, or full MPS packet
-    urb_slot->flags.intr.cur_pkt_len = pkt_len;
-
-    /*
-     * Buffer DMA HCDMA address must be DWORD aligned (HAL-asserted), so the re-arm address: data_buffer + actual_bytes
-     * below stays aligned. That is guaranteed by the completion path: a transfer whose next re-arm would be misaligned
-     * (a non-DWORD-aligned MPS EP that did not short-packet-terminate) is failed when its last packet completes,
-     * before it can reach this point: _slot_can_cont().
-     * HID and CDC-ACM drivers submit one-MPS interrupt URBs, so they never reach a re-arm here.
-     */
-    const usb_dwc_hal_buffer_xfer_t xfer = {
-        .buf = transfer->data_buffer + urb_slot->flags.intr.actual_bytes,
-        .len = pkt_len,
-    };
-
-    // Select the following (micro)frame, save it as the actual service tick, then arm the channel for that parity.
-    const uint32_t current_frame = usb_dwc_hal_port_get_cur_frame_num(pipe->port->hal);
-    const bool is_odd_frame = (current_frame + 1) & 1;
-    pipe->last_service_tick = pipe->port->sof_tick + 1;
-    usb_dwc_hal_chan_set_odd_frame(pipe->chan_obj, is_odd_frame);
-    usb_dwc_hal_chan_activate_buffer(pipe->port->hal, pipe->chan_obj, &xfer);
-}
-
-/**
- * @brief Service the periodic (INTR) Buffer DMA schedule on a Start Of Frame (SOF) interrupt
- * @note This is the software equivalent of the hardware frame-list scheduler used in Scatter/Gather DMA mode,
- * which Buffer DMA does not have (DWC_otg programming guide §5.2 vs §6.5).
- *
- * Scans the port's active pipes for INTR pipes that have an in-flight transfer waiting for its next scheduled
- * (micro)frame, and arms those that are now due.
- *
- * @param port Port object
- */
-static void _sw_frame_list_scheduler(port_t *port)
-{
-    if (port->num_pipes_intr_active == 0) {
-        return;  // No pipe needs servicing; SOF should already be disabled in this case
-    }
-    pipe_t *pipe;
-    TAILQ_FOREACH(pipe, &port->pipes_active_tailq, tailq_entry) {
-        if (pipe->ep_char.type != USB_DWC_XFER_TYPE_INTR
-                || pipe->state != HCD_PIPE_STATE_ACTIVE
-                || !pipe->urb_slot_ring.is_executing
-                || usb_dwc_hal_chan_is_active(pipe->chan_obj)) {
-            continue;  // Not a periodic pipe, halted/suspended/deferred, nothing in-flight, or already armed
-        }
-        const uint32_t next_service_tick = port->sof_tick + 1;
-        // The largest deadline distance is the 32768-microframe HS bInterval, well within the signed-delta range.
-        if ((int32_t)(next_service_tick - pipe->next_due_tick) < 0) {
-            continue;  // The next service frame is not due yet
-        }
-        _slot_arm_intr(pipe, pipe->urb_slots[pipe->urb_slot_ring.rd_idx]);
-    }
-}
-#endif // DWC_DMA_MODE_BUFFER
 
 /**
  * @brief Main interrupt handler

@@ -185,6 +185,10 @@ static QueueHandle_t s_loopback_queue;  // Written by tud_hid_set_report_cb(), r
 // Set by the SET_REPORT mode hook to select the mock HID device behavior
 static mock_hid_device_mode_t s_device_mode = MOCK_HID_DEVICE_MODE_MOUSE_REPORT;
 
+// Remaining (micro)frames to hold the strict endpoint's FIFO empty (counted in SOFs); 0 = no NAK gap armed.
+// Shared between tud_hid_report_complete_cb() and tud_sof_cb(); both run in the TinyUSB device task context, so no locking is needed.
+static volatile uint8_t s_strict_nak_frames_left;
+
 // Invoked when received GET HID REPORT DESCRIPTOR request
 // Application return pointer to descriptor, whose contents must exist long enough for transfer to complete
 uint8_t const *tud_hid_descriptor_report_cb(uint8_t instance)
@@ -225,14 +229,9 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
     // Host test hook: select the device mode on a SET_REPORT carrying the mode trigger byte;
     // the second byte holds the mock_hid_device_mode_t value to select
     if (bufsize >= 2 && buffer[0] == MOCK_HID_SET_REPORT_MODE_TRIGGER) {
-        switch (buffer[1]) {
-        case MOCK_HID_DEVICE_MODE_MOUSE_REPORT:
-        case MOCK_HID_DEVICE_MODE_LOOPBACK_ONLY:
-        case MOCK_HID_DEVICE_MODE_LONG_REPORT:
+        // Valid modes are 0..MOCK_HID_DEVICE_MODE_MAX - 1 (contiguous, asserted in mock_hid.h)
+        if (buffer[1] < MOCK_HID_DEVICE_MODE_MAX) {
             s_device_mode = (mock_hid_device_mode_t)buffer[1];
-            break;
-        default:
-            break;
         }
         return;
     }
@@ -257,13 +256,16 @@ void tud_hid_set_report_cb(uint8_t instance, uint8_t report_id, hid_report_type_
 
 /************* Mock HID device *****************/
 
-static void mock_hid_queue_strict_report(void)
+// Queue one report on the strict endpoint if its FIFO is empty; return true when queued
+static bool mock_hid_queue_strict_report(void)
 {
     static uint8_t report_sequence;
-    const uint8_t report[MOCK_HID_REPORT_LEN_4B] = {0, report_sequence++, 0, 0};
     if (tud_hid_n_ready(MOCK_HID_STRICT_ITF)) {
+        const uint8_t report[MOCK_HID_REPORT_LEN_4B] = {0, report_sequence++, 0, 0};
         tud_hid_n_report(MOCK_HID_STRICT_ITF, 0, report, sizeof(report));
+        return true;
     }
+    return false;
 }
 
 void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_t len)
@@ -271,7 +273,35 @@ void tud_hid_report_complete_cb(uint8_t instance, uint8_t const *report, uint16_
     (void)report;
     (void)len;
     if (instance == MOCK_HID_STRICT_ITF) {
+        if (MOCK_HID_DEVICE_MODE_IS_STRICT_NAK(s_device_mode)) {
+            // Hold the endpoint FIFO empty for the mode's number of (micro)frames: the host's IN
+            // polls are NAKed until tud_sof_cb() counts them down and re-queues
+            s_strict_nak_frames_left = s_device_mode;   // STRICT_NAK_<delay> enumerates to <delay>
+        } else {
+            mock_hid_queue_strict_report();
+        }
+    }
+}
+
+/**
+ * @brief Device's SOF callback
+ *
+ * Device's NAKs for the strict bInterval 1 are implemented using SOF callbacks, instead of busy waiting
+ */
+void tud_sof_cb(uint32_t frame_count)
+{
+    (void)frame_count;
+    if (s_strict_nak_frames_left > 0 && --s_strict_nak_frames_left == 0) {
         mock_hid_queue_strict_report();
+    }
+}
+
+static void mock_hid_tinyusb_event_cb(tinyusb_event_t *event, void *arg)
+{
+    (void)arg;
+    if (event->id == TINYUSB_EVENT_ATTACHED) {
+        // Enable the SOF at mount, not at driver install
+        tud_sof_cb_enable(true);    // The strict endpoint's NAK gap is counted in SOFs
     }
 }
 
@@ -289,11 +319,17 @@ static void mock_hid_mouse_task(void *arg)
 {
     (void)arg;
     uint8_t step = 0;
+    // Kick guard for the strict endpoint's callback chain: the chain self-sustains once a first report is queued, but
+    // cannot start itself. Queue the first report after every (re)mount.
+    bool strict_chain_kicked = false;
     while (1) {
         vTaskDelay(pdMS_TO_TICKS(MOCK_HID_REPORT_PERIOD_MS));
         if (!tud_mounted()) {
             // Fall back to mouse reports after the host disconnects at the end of a test case
             s_device_mode = MOCK_HID_DEVICE_MODE_MOUSE_REPORT;
+            s_strict_nak_frames_left = 0;
+            // A new enumeration clears the endpoint, re-arm the kick
+            strict_chain_kicked = false;
             continue;
         }
         // Move the cursor in a square pattern
@@ -316,7 +352,7 @@ static void mock_hid_mouse_task(void *arg)
         const uint8_t report[MOCK_HID_REPORT_LEN_5B] = {0, (uint8_t)dx, (uint8_t)dy, 0, 0};
         for (uint8_t instance = 0; instance < MOCK_HID_NUM_ITF; instance++) {
             if (instance == MOCK_HID_STRICT_ITF) {
-                continue;   // Fed by the report-complete callback instead (never NAKs)
+                continue;   // Fed by the report-complete callback instead (NAKs only in STRICT_NAK_<delay> modes)
             }
             if (!tud_hid_n_ready(instance)) {
                 continue;
@@ -343,13 +379,17 @@ static void mock_hid_mouse_task(void *arg)
             }
             tud_hid_n_report(instance, 0, report, report_len_per_itf[instance]);
         }
-        mock_hid_queue_strict_report();
+        // Kick the strict endpoint's callback chain once per (re)mount; after that it drives itself (SOF-driven)
+        if (!strict_chain_kicked) {
+            strict_chain_kicked = mock_hid_queue_strict_report();
+        }
     }
 }
 
 void mock_hid_dev_run(void)
 {
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG();
+    tusb_cfg.event_cb = mock_hid_tinyusb_event_cb;
     tusb_cfg.descriptor.device = &hid_device_descriptor;
     tusb_cfg.descriptor.string = hid_mouse_string_descriptor;
     tusb_cfg.descriptor.string_count = sizeof(hid_mouse_string_descriptor) / sizeof(hid_mouse_string_descriptor[0]);
@@ -375,7 +415,8 @@ void mock_hid_dev_run(void)
  *
  *  - Interface 0 (EP 0x81): 5-byte report, MPS 8 (DWORD)      - report < MPS, short packet
  *    (+ EP 0x01 OUT, MPS 8: loopback, received OUT reports are echoed on EP 0x81)
- *  - Interface 1 (EP 0x82): 4-byte report, MPS 4, bInterval 1 - report == MPS, multi-packet fill, strict (never NAKs)
+ *  - Interface 1 (EP 0x82): 4-byte report, MPS 4, bInterval 1 - report == MPS, multi-packet fill, strict
+ *    (NAKs polls between reports in MOCK_HID_DEVICE_MODE_STRICT_NAK_<delay> modes)
  *  - Interface 2 (EP 0x83): 4-byte report, MPS 5 (non-DWORD)  - report < MPS, short packet
  *  - Interface 3 (EP 0x84): 5-byte report, MPS 5 (non-DWORD)  - report == MPS, full packets
  *

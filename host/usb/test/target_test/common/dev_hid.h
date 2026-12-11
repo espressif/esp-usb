@@ -20,7 +20,8 @@ a composite device with 4 HID interfaces, each with its own interrupt IN
 endpoint and (report length, EP MPS) combination:
   - Interface 0 (EP 0x81): 5-byte report, MPS 8 (DWORD)      - report < MPS, short packet
     (+ EP 0x01 OUT, MPS 8: loopback, echoes received OUT reports on EP 0x81)
-  - Interface 1 (EP 0x82): 4-byte report, MPS 4, bInterval 1 - report == MPS, multi-packet fill, strict (never NAKs)
+  - Interface 1 (EP 0x82): 4-byte report, MPS 4, bInterval 1 - report == MPS, multi-packet fill, strict
+    (NAKs polls between reports in MOCK_HID_DEVICE_MODE_STRICT_NAK_<delay> modes)
   - Interface 2 (EP 0x83): 4-byte report, MPS 5 (non-DWORD)  - report < MPS, short packet
   - Interface 3 (EP 0x84): 5-byte report, MPS 5 (non-DWORD)  - report == MPS, full packets
 */
@@ -43,7 +44,7 @@ extern "C" {
  */
 typedef enum {
     DEV_HID_ITF_R5_MPS8 = 0,    // EP 0x81: 5-byte report, MPS 8 (DWORD); loopback interface (OUT EP 0x01)
-    DEV_HID_ITF_R4_MPS4 = 1,    // EP 0x82: 4-byte report, MPS 4, bInterval 1; strict (never NAKs)
+    DEV_HID_ITF_R4_MPS4 = 1,    // EP 0x82: 4-byte report, MPS 4, bInterval 1; strict (NAKs in STRICT_NAK_<delay> modes)
     DEV_HID_ITF_R4_MPS5 = 2,    // EP 0x83: 4-byte report, MPS 5 (non-DWORD)
     DEV_HID_ITF_R5_MPS5 = 3,    // EP 0x84: 5-byte report, MPS 5 (non-DWORD)
 } dev_hid_itf_t;
