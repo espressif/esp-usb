@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -18,6 +18,7 @@
 #include "esp_system.h"
 #include "esp_log.h"
 #include "esp_err.h"
+#include "esp_heap_caps.h"
 //
 #include "unity.h"
 #include "tinyusb.h"
@@ -77,6 +78,26 @@ TEST_CASE("Task: Default configuration, pin to CPU0", "[task][default]")
     tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(test_device_event_handler);
     tusb_cfg.task.xCoreID = 0;
     // Install TinyUSB driver
+    TEST_ASSERT_EQUAL(ESP_OK, tinyusb_driver_install(&tusb_cfg));
+    test_device_wait();
+    TEST_ASSERT_EQUAL(ESP_OK, tinyusb_driver_uninstall());
+}
+
+/**
+ * @brief TinyUSB Task specific testcase
+ *
+ * Scenario: Install after an install that could not create the TinyUSB task
+ * Awaiting: The first install returns ESP_ERR_NOT_FINISHED, the second returns ESP_OK, device is enumerated
+ */
+TEST_CASE("Task: Install after failed task creation", "[task][default]")
+{
+    // TinyUSB driver default configuration
+    tinyusb_config_t tusb_cfg = TINYUSB_DEFAULT_CONFIG(test_device_event_handler);
+    // Task stack larger than the whole internal heap: task creation fails
+    tusb_cfg.task.size = heap_caps_get_total_size(MALLOC_CAP_INTERNAL);
+    TEST_ASSERT_EQUAL(ESP_ERR_NOT_FINISHED, tinyusb_driver_install(&tusb_cfg));
+    // Install TinyUSB driver with the default task size
+    tusb_cfg.task.size = TINYUSB_DEFAULT_TASK_SIZE;
     TEST_ASSERT_EQUAL(ESP_OK, tinyusb_driver_install(&tusb_cfg));
     test_device_wait();
     TEST_ASSERT_EQUAL(ESP_OK, tinyusb_driver_uninstall());
