@@ -121,7 +121,8 @@ esp_err_t tinyusb_task_start(tinyusb_port_t port, const tinyusb_task_config_t *c
     esp_err_t ret;
     tinyusb_task_ctx_t *task_ctx = heap_caps_calloc(1, sizeof(tinyusb_task_ctx_t), MALLOC_CAP_DEFAULT);
     if (task_ctx == NULL) {
-        return ESP_ERR_NO_MEM;
+        ret = ESP_ERR_NO_MEM;
+        goto not_started;
     }
 
     task_ctx->awaiting_handle = xTaskGetCurrentTaskHandle();    // Save parent task handle
@@ -149,7 +150,7 @@ esp_err_t tinyusb_task_start(tinyusb_port_t port, const tinyusb_task_config_t *c
     if (task_hdl == NULL) {
         ESP_LOGE(TAG, "Create TinyUSB main task failed");
         ret = ESP_ERR_NOT_FINISHED;
-        goto err;
+        goto not_started;
     }
 
     // Wait until the Task notify that port is active, 5 sec is more than enough
@@ -163,6 +164,14 @@ esp_err_t tinyusb_task_start(tinyusb_port_t port, const tinyusb_task_config_t *c
 
 err:
     heap_caps_free(task_ctx);
+    return ret;
+
+not_started:
+    // No task was created, so nothing else clears the flag
+    heap_caps_free(task_ctx);
+    TINYUSB_TASK_ENTER_CRITICAL();
+    _task_is_running = false;
+    TINYUSB_TASK_EXIT_CRITICAL();
     return ret;
 }
 
