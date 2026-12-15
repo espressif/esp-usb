@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: CC0-1.0
  */
@@ -27,6 +27,25 @@ void test_ext_port_setup(void);
  * Uninstall External Port driver and delete queues
  */
 void test_ext_port_teardown(void);
+
+/**
+ * @brief Configure the hub request callback to fail parent requests of the given type
+ *
+ * Matching requests are still queued, but the callback answers them with the given error
+ * instead of ESP_OK. Pass ESP_OK to answer all requests successfully again.
+ * Resets the failed request counter.
+ *
+ * @param[in] type Parent request type to fail
+ * @param[in] ret Error to answer the matching requests with
+ */
+void test_ext_port_set_hub_request_fail(ext_port_parent_request_type_t type, esp_err_t ret);
+
+/**
+ * @brief Get the number of parent requests answered with the injected error
+ *
+ * @return Number of matching requests failed since the last test_ext_port_set_hub_request_fail() call
+ */
+int test_ext_port_get_hub_request_fail_count(void);
 
 /**
  * @brief Create External Port

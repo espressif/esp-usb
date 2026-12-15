@@ -108,6 +108,14 @@ static void test_ext_port_event_callback(ext_port_hdl_t port_hdl, ext_port_event
     TEST_ASSERT_EQUAL_MESSAGE(pdTRUE, ret, "External Hub port event queue full, event lost");
 }
 
+// Hub request failure injection: answer matching parent requests with an error instead of ESP_OK
+static struct {
+    bool enabled;
+    ext_port_parent_request_type_t type;
+    esp_err_t ret;
+    int count;
+} hub_req_fail;
+
 static esp_err_t test_ext_port_hub_request(ext_port_hdl_t port_hdl, ext_port_parent_request_data_t *data, void *user_arg)
 {
     QueueHandle_t hub_req_queue = (QueueHandle_t)user_arg;
@@ -123,7 +131,24 @@ static esp_err_t test_ext_port_hub_request(ext_port_hdl_t port_hdl, ext_port_par
     };
     BaseType_t ret = xQueueSend(hub_req_queue, &msg, pdMS_TO_TICKS(10000));
     TEST_ASSERT_EQUAL_MESSAGE(pdTRUE, ret, "External Hub request queue full, request lost");
+    if (hub_req_fail.enabled && data->type == hub_req_fail.type) {
+        hub_req_fail.count++;
+        return hub_req_fail.ret;
+    }
     return ESP_OK;
+}
+
+void test_ext_port_set_hub_request_fail(ext_port_parent_request_type_t type, esp_err_t ret)
+{
+    hub_req_fail.enabled = (ret != ESP_OK);
+    hub_req_fail.type = type;
+    hub_req_fail.ret = ret;
+    hub_req_fail.count = 0;
+}
+
+int test_ext_port_get_hub_request_fail_count(void)
+{
+    return hub_req_fail.count;
 }
 
 static void test_wait_ext_port_process_request(void)
@@ -191,6 +216,9 @@ static esp_err_t test_wait_ext_port_hub_request(ext_port_hdl_t port_hdl, ext_por
 
 void test_ext_port_setup(void)
 {
+    // Disable the hub request failure injection
+    hub_req_fail.enabled = false;
+    hub_req_fail.count = 0;
     // Create a semaphore to wait for the process request
     _process_cd_req = xSemaphoreCreateBinary();
     TEST_ASSERT_NOT_NULL(_process_cd_req);

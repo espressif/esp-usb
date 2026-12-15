@@ -2,6 +2,7 @@
 
 - NCM: Fixed invalid NCM notification endpoint `bInterval` in the default High-speed descriptor, set to 9 to match upstream TinyUSB.
 - esp_tinyusb: Fixed `vfs_tinyusb.c` failing to build with picolibc 1.8.12
+- esp_tinyusb: Fixed `tinyusb_driver_install()` returning `ESP_ERR_INVALID_STATE` on every call after one that failed to allocate the task context or to create the TinyUSB task
 
 ## 3.0.1
 
