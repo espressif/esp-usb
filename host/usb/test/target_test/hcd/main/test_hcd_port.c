@@ -44,6 +44,65 @@ TEST_CASE("Test HCD port disconnect event, port enabled", "[port][low_speed][ful
     test_hcd_wait_for_disconn(port_hdl, true);
 }
 
+/*
+Test a port connection event whose debounce fails (device detaches before the debounce delay elapses)
+
+Purpose: A failed debounce must be reported as HCD_PORT_EVENT_DISCONNECTION (not HCD_PORT_EVENT_CONNECTION),
+    and the port must be left in the HCD_PORT_STATE_RECOVERY state: further recoverable by the HCD.
+    This mirrors the hub driver's handling of a regular disconnection: on a disconnection with no enumerated device,
+    the hub goes straight to port recovery.
+
+Sequence:
+    - Connect-detect interrupt: a HCD_PORT_EVENT_CONNECTION becomes pending, but the port state stays
+      HCD_PORT_STATE_DISCONNECTED (no debounce has run yet) and the debounce lock masks any further
+      connection/disconnection interrupts
+    - The mock device disconnects while the event is still unhandled: masked by the debounce lock,
+      the HCD records nothing, so the pending connection event remains unverified
+    - hcd_port_handle_event() runs the debounce against an empty bus: the pending event is re-interpreted
+      as a disconnection and the port is put into HCD_PORT_STATE_RECOVERY
+
+Procedure:
+    - Setup the HCD and a port, power the port ON
+    - The transient mock device connects, then disconnects before the debounce delay elapses
+    - Wait for the port connection event, but handle it only after the mock device has disconnected
+    - Check that HCD_PORT_EVENT_DISCONNECTION is returned and the port is in HCD_PORT_STATE_RECOVERY
+    - Recover the port
+    - Wait for the mock device to reconnect, then check the new connection is handled normally
+    - Trigger a disconnection and check it is handled normally
+    - Teardown port and HCD
+*/
+TEST_CASE("Test HCD port connection debounce failure", "[port][tinyusb_mock]")
+{
+    // Power ON the port. This should allow for connections to occur
+    TEST_ASSERT_EQUAL(ESP_OK, hcd_port_command(port_hdl, HCD_PORT_CMD_POWER_ON));
+    TEST_HCD_EXPECT_PORT_STATE(port_hdl, HCD_PORT_STATE_DISCONNECTED);
+    // Wait for the transient mock device to connect
+    ESP_LOGI(TAG, "Waiting for transient connection");
+    TEST_HCD_EXPECT_PORT_EVENT(port_hdl, HCD_PORT_EVENT_CONNECTION);
+
+    // Wait until the mock device has disconnected, so the debounce fails.
+    // The mock device waits 3 s, then disconnects; 4 s here to be sure the disconnection happened
+    vTaskDelay(pdMS_TO_TICKS(3000 + 1000));
+
+    // The device is now disconnected, but the connection event is still unhandled (no debounce has run)
+
+    // Handle the port event now. A failed debounce must be reported as a disconnection, with the port in the recovery state
+    TEST_ASSERT_EQUAL(HCD_PORT_EVENT_DISCONNECTION, hcd_port_handle_event(port_hdl));
+    TEST_HCD_EXPECT_PORT_STATE(port_hdl, HCD_PORT_STATE_RECOVERY);
+    // The port must be recoverable, same as after a regular disconnection
+    ESP_LOGI(TAG, "Recovering");
+    TEST_ASSERT_EQUAL(ESP_OK, hcd_port_recover(port_hdl));
+    TEST_HCD_EXPECT_PORT_STATE(port_hdl, HCD_PORT_STATE_NOT_POWERED);
+
+    // Give the transient mock device time to reconnect, then check that the recovered port can connect normally
+    vTaskDelay(pdMS_TO_TICKS(1000));
+    (void)test_hcd_wait_for_conn(port_hdl);
+    vTaskDelay(pdMS_TO_TICKS(100)); // Short delay send of SOF (for FS, HS) or EOPs (for LS)
+
+    // Trigger a disconnection and check it is handled normally after the transient case
+    test_hcd_wait_for_disconn(port_hdl, true);
+}
+
 #ifdef USB_DWC_HAL_INIT_HAS_CONFIG
 /*
 Test Full/Low-Speed only operation on a High-Speed capable HCD port

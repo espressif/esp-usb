@@ -403,4 +403,28 @@ TEST_CASE("mock_hid_mouse_dev", "[esp_tinyusb][hid_dev_mouse][ignore]")
     }
 }
 
+/* Following test case implements a transient mock device that detaches itself shortly after connecting */
+
+/**
+ * @brief Run a transient mock device: disconnects, then reconnects
+ */
+TEST_CASE("mock_hid_transient_dev", "[esp_tinyusb][hid_dev_transient][ignore]")
+{
+    mock_hid_dev_run();
+
+    // Stay connected long enough for the host to detect the connection, then disconnect
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    TEST_ASSERT(tud_disconnect());
+    ESP_LOGI(TAG, "Transient connection ended, device disconnected");
+
+    // Stay disconnected until the host has handled the event, then reconnect
+    vTaskDelay(pdMS_TO_TICKS(3000));
+    TEST_ASSERT(tud_connect());
+    ESP_LOGI(TAG, "Reconnected");
+
+    while (1) {
+        vTaskDelay(10);
+    }
+}
+
 #endif // (CONFIG_TINYUSB_HID_COUNT > 0)

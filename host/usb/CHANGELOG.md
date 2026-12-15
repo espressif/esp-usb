@@ -20,6 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - Fixed isochronous transfers losing their first packet (`USB_TRANSFER_STATUS_SKIPPED`) on High-Speed ports: the HCD interrupt handler is now placed in RAM, so it enables the channel for the next transfer in time (https://github.com/espressif/esp-usb/issues/654).
 - Fixed a skipped stage being treated as failed in `set_next_stage()` in `enum.c` when the stage before it was an allowed fail.
 - Fixed an assertion in the External Port Driver when the parent Hub fails the port-handling completion notification, seen on root port power loss while external Hub ports are being handled (https://github.com/espressif/esp-usb/issues/677).
+- Fixed a spurious `HCD_PORT_EVENT_CONNECTION` reported when a device detached before the connection debounce delay elapsed, making the Hub driver reset an empty port; a failed debounce is now reported as `HCD_PORT_EVENT_DISCONNECTION` with the port left in the `HCD_PORT_STATE_RECOVERY` state (https://github.com/espressif/esp-usb/issues/691).
 
 ## [1.6.1] - 2026-11-13
 

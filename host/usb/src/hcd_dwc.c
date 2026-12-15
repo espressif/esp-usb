@@ -626,8 +626,9 @@ static bool _port_check_all_pipes_halted(port_t *port);
  *
  * @note This function can block
  * @param port Port object
- * @return true A device is connected
- * @return false No device connected
+ * @return true A device is connected, port left in HCD_PORT_STATE_DISABLED
+ * @return false No device connected, port left in HCD_PORT_STATE_RECOVERY with the debounce lock kept engaged
+ *         until hcd_port_recover() to prevent further picking up noisy reconnects from their port
  */
 static bool _port_debounce(port_t *port);
 
@@ -1252,11 +1253,14 @@ static bool _port_debounce(port_t *port)
     bool is_connected = usb_dwc_hal_port_check_if_connected(port->hal);
     if (is_connected) {
         port->state = HCD_PORT_STATE_DISABLED;
+        // Debounce passed: re-enable connection/disconnection events
+        usb_dwc_hal_disable_debounce_lock(port->hal);
     } else {
-        port->state = HCD_PORT_STATE_DISCONNECTED;
+        // Debounce failed: the device is already gone. Keep the debounce lock engaged (same as a regular disconnect)
+        // Connection interrupts stay masked until the soft reset in port recovery - no new connection event
+        // can be queued between the reported disconnection and the port recovery.
+        port->state = HCD_PORT_STATE_RECOVERY;
     }
-    // Disable debounce lock
-    usb_dwc_hal_disable_debounce_lock(port->hal);
     return is_connected;
 }
 
@@ -1796,6 +1800,9 @@ hcd_port_event_t hcd_port_handle_event(hcd_port_handle_t port_hdl)
         case HCD_PORT_EVENT_CONNECTION: {
             if (_port_debounce(port)) {
                 ret = HCD_PORT_EVENT_CONNECTION;
+            } else {
+                // Debounce failed: port in the recovery state, report the disconnection
+                ret = HCD_PORT_EVENT_DISCONNECTION;
             }
             break;
         }
