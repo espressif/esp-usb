@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Added support for `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS` with application-driven `usb_host_common_clients_handle_events()` and no private CDC-ACM client-event task.
+- Added support for Buffer DMA by rounding the CTRL and bulk IN transfer buffer and length sizes to be accepted by the host and buffer DMA transfer length checks.
 
 ## [2.4.1] - 2026-08-25
 

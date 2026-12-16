@@ -605,7 +605,7 @@ static esp_err_t cdc_acm_transfers_allocate(cdc_dev_t *cdc_dev, const usb_ep_des
 
     // 2. Setup control transfer
     ESP_GOTO_ON_ERROR(
-        usb_host_transfer_alloc(CDC_ACM_CTRL_TRANSFER_SIZE, 0, &cdc_dev->ctrl_transfer),
+        usb_host_transfer_alloc(CDC_ACM_CTRL_TRANSFER_SIZE + USB_SETUP_PACKET_SIZE, 0, &cdc_dev->ctrl_transfer),
         err, TAG,);
     cdc_dev->ctrl_transfer->timeout_ms = 1000;
     cdc_dev->ctrl_transfer->bEndpointAddress = 0;
@@ -618,13 +618,16 @@ static esp_err_t cdc_acm_transfers_allocate(cdc_dev_t *cdc_dev, const usb_ep_des
 
     // 3. Setup IN data transfer (if it is required (in_buf_len > 0))
     if (in_buf_len != 0) {
+        // Round the IN buffer size and transfer length to a multiple of the EP's MPS: the host IN checks require
+        // an MPS-aligned transfer length, Buffer DMA requires the MPS-aligned buffer headroom
+        const int rounded_len = usb_round_up_to_mps(in_buf_len, USB_EP_DESC_GET_MPS(in_ep_desc));
         ESP_GOTO_ON_ERROR(
-            usb_host_transfer_alloc(in_buf_len, 0, &cdc_dev->data.in_xfer),
+            usb_host_transfer_alloc(rounded_len, 0, &cdc_dev->data.in_xfer),
             err, TAG,
         );
         assert(cdc_dev->data.in_xfer);
         cdc_dev->data.in_xfer->callback = in_xfer_cb;
-        cdc_dev->data.in_xfer->num_bytes = in_buf_len;
+        cdc_dev->data.in_xfer->num_bytes = rounded_len;
         cdc_dev->data.in_xfer->bEndpointAddress = in_ep_desc->bEndpointAddress;
         cdc_dev->data.in_xfer->device_handle = cdc_dev->dev_hdl;
         cdc_dev->data.in_xfer->context = cdc_dev;
