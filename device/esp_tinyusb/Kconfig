@@ -306,6 +306,42 @@ menu "TinyUSB Stack"
             range 0 2
             help
                 Setting value greater than 0 will enable TinyUSB MIDI feature.
+
+        config TINYUSB_MIDI_RX_BUFSIZE
+            depends on (TINYUSB_MIDI_COUNT > 0)
+            int "MIDI FIFO size of RX channel"
+            default 512 if IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31
+            default 64
+            range 64 32768
+            help
+                This buffer size defines maximum data length in bytes that you can receive at once.
+                Must be greater or equal to TINYUSB_MIDI_EPSIZE for correct receiving.
+
+                On high-speed targets a bulk packet is 512 bytes. The MIDI driver queues an OUT
+                transfer only when this FIFO can hold one full packet.
+
+        config TINYUSB_MIDI_TX_BUFSIZE
+            depends on (TINYUSB_MIDI_COUNT > 0)
+            int "MIDI FIFO size of TX channel"
+            default 512 if IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31
+            default 64
+            range 64 32768
+            help
+                This buffer size defines maximum data length in bytes that you can transmit at once.
+                Must be greater or equal to TINYUSB_MIDI_EPSIZE.
+
+        config TINYUSB_MIDI_EPSIZE
+            depends on (TINYUSB_MIDI_COUNT > 0)
+            int "MIDI Endpoint buffer size"
+            default 512 if IDF_TARGET_ESP32P4 || IDF_TARGET_ESP32S31
+            default 64
+            range 64 32768
+            help
+                Endpoint DMA buffer size in bytes. This low layer buffer has the most significant
+                impact on performance.
+
+                Must be at least 64 on full-speed and 512 on high-speed. A high-speed bulk
+                endpoint packet is exactly 512 bytes, and the DMA buffer has to hold one packet.
     endmenu # "Musical Instrument Digital Interface (MIDI)"
 
     menu "Human Interface Device Class (HID)"

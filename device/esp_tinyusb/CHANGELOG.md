@@ -1,5 +1,6 @@
 ## [Unreleased]
 
+- MIDI: Added Kconfig options for the endpoint, TX and RX buffer sizes (`CONFIG_TINYUSB_MIDI_EPSIZE`, `CONFIG_TINYUSB_MIDI_TX_BUFSIZE`, `CONFIG_TINYUSB_MIDI_RX_BUFSIZE`). Defaults are 512 bytes on ESP32-P4 and ESP32-S31 and 64 bytes on other targets, so a high-speed MIDI OUT endpoint can be opened.
 - NCM: Fixed invalid NCM notification endpoint `bInterval` in the default High-speed descriptor, set to 9 to match upstream TinyUSB.
 - esp_tinyusb: Fixed `vfs_tinyusb.c` failing to build with picolibc 1.8.12
 - esp_tinyusb: Fixed `tinyusb_driver_install()` returning `ESP_ERR_INVALID_STATE` on every call after one that failed to allocate the task context or to create the TinyUSB task
