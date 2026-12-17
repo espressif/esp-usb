@@ -1,0 +1,9 @@
+# Used only by the ESP-IDF examples pytest job (working directory is this folder).
+# idf-ci deselects @pytest.mark.disable_test when it detects CI. ESP-IDF puts that
+# marker on USB tests whose targets its own runners do not cover. This job has
+# those runners, so do not treat GitHub Actions as that CI.
+#
+# Do not move this into the repository-root .idf_ci.toml. That file is also loaded
+# by the test-app jobs, which use CI detection to run only the apps listed in
+# app_info*.txt.
+ci_detection_envs = []
