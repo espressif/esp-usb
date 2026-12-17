@@ -9,6 +9,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 ### Added
 
 - Added support for `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS` with `create_background_task = false` and application-driven `usb_host_common_clients_handle_events()`.
+- Added support for Buffer DMA by rounding the CTRL transfer size to be accepted by the buffer DMA transfer length checks.
 
 ## [1.2.1] - 2026-08-26
 

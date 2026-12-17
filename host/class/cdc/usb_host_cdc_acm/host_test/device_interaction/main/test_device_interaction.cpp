@@ -19,6 +19,9 @@ extern "C" {
 #include "Mockusb_host.h"
 }
 
+// Ctrl transfer size limit used in the cdc-acm host
+#define CDC_ACM_CTRL_TRANSFER_SIZE (64)
+
 /**
  * @brief Add mocked devices
  *
@@ -209,7 +212,8 @@ SCENARIO("Invalid custom command")
         REQUIRE(dev != nullptr);
 
         THEN("Command that does not fit into EP0 buffer is rejected with ESP_ERR_INVALID_SIZE") {
-            uint8_t data[64 - USB_SETUP_PACKET_SIZE + 1]; // +1 to make sure that the buffer overflows
+            // +1 byte over the 64-byte ctrl transfer data capacity to make sure that the buffer overflows
+            uint8_t data[CDC_ACM_CTRL_TRANSFER_SIZE + 1];
             REQUIRE(ESP_ERR_INVALID_SIZE == cdc_acm_host_send_custom_request(dev, 0x21, 34, 1, 0, sizeof(data), data));
         }
 
