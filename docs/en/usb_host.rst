@@ -743,6 +743,11 @@ UVC
 * A host class driver for the USB Video Device Class is distributed as a managed component via the `ESP Component Registry <https://components.espressif.com/component/espressif/usb_host_uvc>`__.
 * `uvc <https://github.com/espressif/esp-idf/tree/master/examples/peripherals/usb/host/uvc>`__ demonstrates how to capture video frames from a USB camera using the UVC driver.
 
+Multiple Classes
+""""""""""""""""
+
+* `multi_class <https://github.com/espressif/esp-idf/tree/master/examples/peripherals/usb/host/multi_class>`__ demonstrates how to handle client events for the HID, MSC, and CDC-ACM host drivers in a single task. The example can save keystrokes from a USB boot keyboard to a USB flash drive and manage files on the drive through a CDC-ACM or FTDI serial terminal.
+
 .. ---------------------------------------------- USB Host Menuconfig --------------------------------------------------
 
 .. only:: esp32s3
