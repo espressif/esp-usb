@@ -286,5 +286,9 @@ jobs:
           name: usb_examples_bin_${{ matrix.idf_ver }}
           path: ${{ env.USB_EXAMPLES_PATH }}
       - name: Run USB Test App on target
+        # cwd selects .github/ci/.idf_ci.toml, which stops idf-ci from dropping
+        # ESP-IDF's disable_test cases. The repository-root config stays in effect
+        # for the other workflows.
+        working-directory: .github/ci
         run: |
           pytest ${{ env.USB_EXAMPLES_PATH }}/${{ matrix.example }} --target ${{ matrix.idf_target }} -m ${{ matrix.runner_tag }} --ignore-result-cases="*ncm_example*"
