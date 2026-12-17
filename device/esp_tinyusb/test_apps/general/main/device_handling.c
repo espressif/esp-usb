@@ -50,6 +50,20 @@ void test_device_wait(void)
     vTaskDelay(pdMS_TO_TICKS(250));
 }
 
+bool test_device_wait_attach(uint32_t timeout_ms)
+{
+    bool attached = false;
+    if (wait_mount) {
+        attached = (xSemaphoreTake(wait_mount, pdMS_TO_TICKS(timeout_ms)) == pdTRUE);
+
+        if (attached) {
+            // Delay to allow finish the enumeration
+            vTaskDelay(pdMS_TO_TICKS(250));
+        }
+    }
+    return attached;
+}
+
 void test_device_event_handler(tinyusb_event_t *event, void *arg)
 {
     switch (event->id) {
