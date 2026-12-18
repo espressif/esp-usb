@@ -6,7 +6,11 @@ The tests in this application expect one of the following USB devices:
    Used by the majority of the test cases (`full_speed` and `high_speed` test groups).
 2. Mock HID device: composite HID mouse emulated by the TinyUSB device stack running on a second ESP board
    (see [mock_hid.c](../common/mock_hid.c)), connected to the USB Host DUT. Both boards run this application: the mock
-   board runs the mock device test case, the DUT runs the host pipe test cases.
+   board runs the mock device test case, the DUT runs the host test cases. There are two mock device variants:
+   - `hid_dev_mouse`: the data-oriented mock. Periodically sends mouse reports on its interrupt IN endpoints and
+     echoes received OUT reports (loopback). Used by the data transfer test cases (`intr` test group).
+   - `hid_dev_transient`: the disconnection mock. Detaches itself shortly after connecting, then reconnects
+     later. Used by the port debounce failure test (`port` test group).
 
 The test cases are implemented in the following files:
 
