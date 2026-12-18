@@ -1,5 +1,8 @@
 ## [Unreleased]
 
+- tinyusb: Update from version `0.21.0~6` to `0.21.0~7`. [git diff](https://github.com/espressif/tinyusb/compare/v0.21.0.6...espressif:tinyusb:v0.21.0.7).
+  - DWC2 rejects an IN endpoint number beyond the implemented TX FIFOs, so SET_CONFIGURATION fails. On ESP32-S2, ESP32-S3, ESP32-H4, and ESP32-P4 full-speed that limit is 5 IN FIFOs including EP0 (IN endpoints 0–4) ([tinyusb#4280](https://github.com/hathach/tinyusb/pull/4280)).
+  - A completed OUT transfer stays pending until the class consumes its buffer, so another task cannot claim the endpoint and re-arm a transfer into that buffer ([tinyusb#3937](https://github.com/hathach/tinyusb/pull/3937)).
 - MIDI: Added Kconfig options for the endpoint, TX and RX buffer sizes (`CONFIG_TINYUSB_MIDI_EPSIZE`, `CONFIG_TINYUSB_MIDI_TX_BUFSIZE`, `CONFIG_TINYUSB_MIDI_RX_BUFSIZE`). Defaults are 512 bytes on ESP32-P4 and ESP32-S31 and 64 bytes on other targets, so a high-speed MIDI OUT endpoint can be opened.
 - NCM: Fixed invalid NCM notification endpoint `bInterval` in the default High-speed descriptor, set to 9 to match upstream TinyUSB.
 - esp_tinyusb: Fixed `vfs_tinyusb.c` failing to build with picolibc 1.8.12
