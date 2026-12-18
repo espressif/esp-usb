@@ -74,6 +74,10 @@ else()
     set(USB_HAL_ARCHIVE "libesp_hal_usb.a")
 endif()
 
+# Archive of this component: libusb.a when built from this repo,
+# libespressif__usb.a when installed as the espressif/usb managed component.
+set(USB_HOST_ARCHIVE "lib${COMPONENT_NAME}.a")
+
 set(usb_hal_isr_ldfragment "${CMAKE_CURRENT_BINARY_DIR}/usb_hal_isr.lf")
 # COMPONENT_DIR: the requirements scan includes this file with a different
 # CMAKE_CURRENT_SOURCE_DIR, so a relative input path would miss linker.lf.in.
