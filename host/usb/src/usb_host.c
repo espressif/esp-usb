@@ -19,6 +19,7 @@
 #include "esp_log.h"
 #include "esp_heap_caps.h"
 #include "esp_bit_defs.h"
+#include "esp_assert.h"
 #include "hub.h"
 #include "enum.h"
 #include "usbh.h"
@@ -668,6 +669,8 @@ static const esp_sleep_event_cb_config_t exit_light_sleep_cb = {
 
 // ------------------------------------------------ Library Functions --------------------------------------------------
 
+ESP_STATIC_ASSERT(HCD_NUM_PORTS <= USB_HOST_MAX_ROOT_PORTS, "fifo_settings_custom_port has an entry for every root port");
+
 // ----------------------- Public --------------------------
 
 esp_err_t usb_host_install(const usb_host_config_t *config)
@@ -685,12 +688,11 @@ esp_err_t usb_host_install(const usb_host_config_t *config)
         return ESP_ERR_INVALID_ARG;
     }
     const bool multi_port = (peripheral_map & (peripheral_map - 1)) != 0;
-    if (multi_port) {
-        if (config->fifo_settings_custom.rx_fifo_lines != 0 ||
-                config->fifo_settings_custom.nptx_fifo_lines != 0 ||
-                config->fifo_settings_custom.ptx_fifo_lines != 0) {
-            ESP_LOGW(USB_HOST_TAG, "Custom FIFO configuration is not supported for dual port applications; default FIFO will be used");
-        }
+    const bool custom_fifo = config->fifo_settings_custom.rx_fifo_lines != 0 ||
+                             config->fifo_settings_custom.nptx_fifo_lines != 0 ||
+                             config->fifo_settings_custom.ptx_fifo_lines != 0;
+    if (multi_port && custom_fifo) {
+        ESP_LOGW(USB_HOST_TAG, "fifo_settings_custom is not supported for dual port applications; use fifo_settings_custom_port. Default FIFO will be used");
     }
 
     esp_err_t ret;
@@ -792,24 +794,32 @@ esp_err_t usb_host_install(const usb_host_config_t *config)
         .event_cb = hub_event_callback,
         .event_cb_arg = NULL,
         .intr_flags = config->intr_flags,
-        .fifo_config = NULL,
+        .fifo_config = {NULL},
         .fsls_only = config->fsls_only,
     };
 
-    // Check if user has provided a custom FIFO configuration (not used for multi-port)
-    hcd_fifo_settings_t user_fifo_config;
-    if (!multi_port &&
-            (config->fifo_settings_custom.rx_fifo_lines != 0 ||
-             config->fifo_settings_custom.nptx_fifo_lines != 0 ||
-             config->fifo_settings_custom.ptx_fifo_lines != 0)) {
-
-        // Populate user FIFO configuration with provided values
-        user_fifo_config.rx_fifo_lines = config->fifo_settings_custom.rx_fifo_lines;
-        user_fifo_config.nptx_fifo_lines = config->fifo_settings_custom.nptx_fifo_lines;
-        user_fifo_config.ptx_fifo_lines = config->fifo_settings_custom.ptx_fifo_lines;
-
-        // Pass custom configuration to HCD
-        hub_config.fifo_config = &user_fifo_config;
+    // Custom FIFO configuration per port: the port's own entry, otherwise fifo_settings_custom for a single port.
+    // Each one is checked against the FIFO size of its port when the port is initialized.
+    hcd_fifo_settings_t user_fifo_config[HCD_NUM_PORTS];
+    for (int i = 0; i < HCD_NUM_PORTS; i++) {
+        if (!(peripheral_map & BIT(i))) {
+            continue;
+        }
+        const uint32_t rx_lines = config->fifo_settings_custom_port[i].rx_fifo_lines;
+        const uint32_t nptx_lines = config->fifo_settings_custom_port[i].nptx_fifo_lines;
+        const uint32_t ptx_lines = config->fifo_settings_custom_port[i].ptx_fifo_lines;
+        if (rx_lines != 0 || nptx_lines != 0 || ptx_lines != 0) {
+            user_fifo_config[i].rx_fifo_lines = rx_lines;
+            user_fifo_config[i].nptx_fifo_lines = nptx_lines;
+            user_fifo_config[i].ptx_fifo_lines = ptx_lines;
+        } else if (!multi_port && custom_fifo) {
+            user_fifo_config[i].rx_fifo_lines = config->fifo_settings_custom.rx_fifo_lines;
+            user_fifo_config[i].nptx_fifo_lines = config->fifo_settings_custom.nptx_fifo_lines;
+            user_fifo_config[i].ptx_fifo_lines = config->fifo_settings_custom.ptx_fifo_lines;
+        } else {
+            continue;
+        }
+        hub_config.fifo_config[i] = &user_fifo_config[i];
     }
 
     ret = hub_install(&hub_config, &host_lib_obj->constant.hub_client);

@@ -28,6 +28,19 @@ inline usb_phy_handle_t mock_phy_handle(unsigned id = 0)
     return reinterpret_cast<usb_phy_handle_t>(reinterpret_cast<void *>(static_cast<uintptr_t>(id + 1)));
 }
 
+/** FIFO configuration per root port that usb_host_install() passed to hub_install(), all zero for NULL */
+hcd_fifo_settings_t s_hub_fifo_config[HCD_NUM_PORTS];
+
+esp_err_t hub_install_capture_fifo_cb(hub_config_t *hub_config, void **client_ret, int cmock_num_calls)
+{
+    (void)client_ret;
+    (void)cmock_num_calls;
+    for (int i = 0; i < HCD_NUM_PORTS; i++) {
+        s_hub_fifo_config[i] = hub_config->fifo_config[i] ? *hub_config->fifo_config[i] : hcd_fifo_settings_t{};
+    }
+    return ESP_OK;
+}
+
 } // namespace
 
 SCENARIO("USB Host pre-uninstall")
@@ -217,6 +230,22 @@ SCENARIO("USB Dual Host install - valid config")
 
             // Call the DUT function, expect ESP_OK
             REQUIRE(ESP_OK == usb_host_install(&config_dual_fifo));
+        }
+
+        // Dual port with a custom FIFO for one port: that port gets it, the other port keeps its default
+        SECTION("Dual port with a custom FIFO per port passes it to the hub driver") {
+            usb_host_config_t config_port_fifo = usb_host_config;
+            config_port_fifo.fifo_settings_custom_port[1].rx_fifo_lines = 104;
+            config_port_fifo.fifo_settings_custom_port[1].nptx_fifo_lines = 16;
+            config_port_fifo.fifo_settings_custom_port[1].ptx_fifo_lines = 80;
+            hub_install_AddCallback(hub_install_capture_fifo_cb);
+
+            REQUIRE(ESP_OK == usb_host_install(&config_port_fifo));
+            REQUIRE(s_hub_fifo_config[0].rx_fifo_lines == 0);
+            REQUIRE(s_hub_fifo_config[0].nptx_fifo_lines == 0);
+            REQUIRE(s_hub_fifo_config[1].rx_fifo_lines == 104);
+            REQUIRE(s_hub_fifo_config[1].nptx_fifo_lines == 16);
+            REQUIRE(s_hub_fifo_config[1].ptx_fifo_lines == 80);
         }
 
         // Common cleanup

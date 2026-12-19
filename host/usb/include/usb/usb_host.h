@@ -116,6 +116,11 @@ typedef void (*usb_host_client_event_cb_t)(const usb_host_client_event_msg_t *ev
 // -------------------- Configurations ---------------------
 
 /**
+ * @brief Largest number of root ports (USB-OTG peripherals) on any target, the size of fifo_settings_custom_port
+ */
+#define USB_HOST_MAX_ROOT_PORTS 2
+
+/**
  * @brief USB Host Library configuration
  *
  * Configuration structure of the USB Host Library. Provided in the usb_host_install() function
@@ -138,7 +143,8 @@ typedef struct {
                                        Can be 0 if periodic TX endpoints are not used. */
         uint32_t rx_fifo_lines;   /**< Required: Number of RX FIFO lines.
                                        Must be > 0 to enable custom configuration. */
-    } fifo_settings_custom;       /**< Optional custom FIFO configuration (advanced use), ignored for dual port applications.
+    } fifo_settings_custom;       /**< Optional custom FIFO configuration (advanced use), ignored for dual port applications
+                                       (see fifo_settings_custom_port).
                                        RX and NPTX must be > 0. If all fields are zero,
                                        a default configuration will be selected based on Kconfig bias. */
     unsigned peripheral_map;      /**< Selects the USB peripheral(s) to use.
@@ -151,6 +157,16 @@ typedef struct {
     bool fsls_only;               /**< If set, High-Speed capable USB-OTG peripherals operate as Full/Low-Speed only
                                        hosts. The host will not respond to a connected device's High-Speed chirp.
                                        Has no effect on Full-Speed only peripherals. */
+    struct {
+        uint32_t nptx_fifo_lines; /**< Number of non-periodic TX FIFO lines. Must be > 0 to use this entry. */
+        uint32_t ptx_fifo_lines;  /**< Number of periodic TX FIFO lines. Can be 0 if periodic TX endpoints are not used. */
+        uint32_t rx_fifo_lines;   /**< Number of RX FIFO lines. Must be > 0 to use this entry. */
+    } fifo_settings_custom_port[USB_HOST_MAX_ROOT_PORTS]; /**< Optional custom FIFO configuration per root port (advanced use),
+                                       indexed like the bits of peripheral_map. Unlike fifo_settings_custom it also applies
+                                       to dual port applications, where each USB-OTG peripheral has its own FIFO size and
+                                       is checked against it. An entry with all fields zero leaves its port on the default:
+                                       fifo_settings_custom for a single port application, otherwise the configuration
+                                       selected by the Kconfig bias. */
 } usb_host_config_t;
 
 /**
@@ -189,7 +205,8 @@ typedef struct {
  *       `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_PER_CLIENT` or
  *       `CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS`.
  *
- * @note In dual host configuration, fifo_settings_custom field is ignored and intr_flags field is used for all ports.
+ * @note In dual host configuration, fifo_settings_custom field is ignored (use fifo_settings_custom_port instead) and
+ *       intr_flags field is used for all ports.
  * @note `fsls_only` must be set at install time. The underlying USB-DWC core latches Full/Low-Speed only support
  *       during Host Controller initialization and applies it on the first port reset.
  *
