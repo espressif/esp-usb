@@ -163,8 +163,10 @@ typedef struct {
         uint32_t rx_fifo_lines;   /**< Number of RX FIFO lines. Must be > 0 to use this entry. */
     } fifo_settings_custom_port[USB_HOST_MAX_ROOT_PORTS]; /**< Optional custom FIFO configuration per root port (advanced use),
                                        indexed like the bits of peripheral_map. Unlike fifo_settings_custom it also applies
-                                       to dual port applications, where each USB-OTG peripheral has its own FIFO size and
-                                       is checked against it. An entry with all fields zero leaves its port on the default:
+                                       to dual port applications, where each USB-OTG peripheral has its own FIFO size.
+                                       RX and NPTX must be > 0 in an entry that is used, and the total must fit the FIFO of
+                                       the port: otherwise the install or the first reset of the port fails.
+                                       An entry with all fields zero leaves its port on the default:
                                        fifo_settings_custom for a single port application, otherwise the configuration
                                        selected by the Kconfig bias. */
 } usb_host_config_t;

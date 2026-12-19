@@ -799,7 +799,8 @@ esp_err_t usb_host_install(const usb_host_config_t *config)
     };
 
     // Custom FIFO configuration per port: the port's own entry, otherwise fifo_settings_custom for a single port.
-    // Each one is checked against the FIFO size of its port when the port is initialized.
+    // hcd_port_init() rejects an entry with RX or NPTX lines of 0; the total is checked against the FIFO size of the
+    // port at its first reset.
     hcd_fifo_settings_t user_fifo_config[HCD_NUM_PORTS];
     for (int i = 0; i < HCD_NUM_PORTS; i++) {
         if (!(peripheral_map & BIT(i))) {
