@@ -56,7 +56,8 @@ def test_usb_hcd_device_mock(dut: Tuple[IdfDut, IdfDut]) -> None:
 
     tests = [
         # Device                    Host
-        ("hid_dev_mouse",           "tinyusb_mock"),
+        ("hid_dev_mouse",           "intr & tinyusb_mock"),
+        ("hid_dev_transient",       "port & tinyusb_mock"),
     ]
 
     for dev_test_mode, host_test_case_group in tests:
@@ -66,5 +67,5 @@ def test_usb_hcd_device_mock(dut: Tuple[IdfDut, IdfDut]) -> None:
         device.expect_exact("USB initialization DONE")
 
         # Run tests USB Host tests
-        host.run_all_single_board_cases(group=f"intr & {host_test_case_group}")
+        host.run_all_single_board_cases(group=host_test_case_group)
         device.serial.hard_reset()
