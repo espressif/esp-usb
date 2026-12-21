@@ -157,6 +157,8 @@ typedef struct {
 
 /**
  * @brief USBH device parameters used in usbh_devs_add()
+ *
+ * Both split route fields are zero when no split transaction is required.
 */
 typedef struct {
     unsigned int uid;                       /**< Unique ID assigned to the device */
@@ -164,6 +166,8 @@ typedef struct {
     hcd_port_handle_t root_port_hdl;        /**< Handle of the port that the device is connected to */
     usb_device_handle_t parent_dev_hdl;     /**< Parent's device handle */
     uint8_t parent_port_num;                /**< Parent's port number */
+    uint8_t split_hub_addr;                 /**< Address of the high-speed hub containing the transaction translator */
+    uint8_t split_hub_port;                 /**< High-speed hub port at the transition to full/low speed */
 } usbh_dev_params_t;
 
 // ---------------------- USBH Processing Functions ----------------------------
@@ -444,6 +448,21 @@ esp_err_t usbh_dev_get_info(usb_device_handle_t dev_hdl, usb_device_info_t *dev_
  *    - ESP_ERR_INVALID_ARG: Invalid argument
  */
 esp_err_t usbh_dev_get_root_port_hdl(usb_device_handle_t dev_hdl, hcd_port_handle_t *root_port_hdl);
+
+/**
+ * @brief Get the split transaction route assigned to a device
+ *
+ * Both values are zero when no split transaction is required.
+ *
+ * @param[in] dev_hdl Open device handle
+ * @param[out] split_hub_addr Address of the high-speed hub containing the transaction translator
+ * @param[out] split_hub_port High-speed hub port at the transition to full/low speed
+ *
+ * @return
+ *    - ESP_OK: Route obtained successfully
+ *    - ESP_ERR_INVALID_ARG: An argument is NULL
+ */
+esp_err_t usbh_dev_get_split_route(usb_device_handle_t dev_hdl, uint8_t *split_hub_addr, uint8_t *split_hub_port);
 
 /**
  * @brief Get a device's device descriptor

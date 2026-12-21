@@ -228,6 +228,13 @@ typedef struct {
 
 #else // DWC_DMA_MODE_DESC
 
+/** Split phase awaiting a software-scheduled channel activation. */
+typedef enum {
+    SPLIT_PENDING_NONE,       /**< No split phase is waiting. */
+    SPLIT_PENDING_START,      /**< Retry or start the next packet. */
+    SPLIT_PENDING_COMPLETE,   /**< Retrieve the current packet's result from the TT. */
+} split_pending_t;
+
 /**
  * @brief Object representing a single slot of a pipe's multi slot implementation for buffer DMA mode
  */
@@ -303,9 +310,13 @@ struct pipe_obj {
     // Pipe status/state/events related
     hcd_pipe_state_t state;
     hcd_pipe_event_t last_event;
+#if DWC_DMA_MODE_BUFFER
     unsigned int xact_err_cnt;              // Number of consecutive XactErr retries of the in-flight transfer (Buffer DMA mode)
     uint32_t next_due_tick;                 // Port SOF tick at which this periodic Buffer DMA INTR pipe must next be (re=)armed.
     uint32_t last_service_tick;             // Port SOF tick of the most recently armed periodic Buffer DMA INTR transaction.
+    split_pending_t split_pending;          /**< Split phase waiting for its next microframe. */
+    uint32_t split_due_tick;                /**< Earliest SOF tick at which the pending phase can be armed. */
+#endif // DWC_DMA_MODE_BUFFER
     volatile TaskHandle_t task_waiting_pipe_notif;  // Task handle used for internal pipe events. Set by waiter, cleared by notifier
     union {
         struct {
@@ -351,8 +362,11 @@ struct port_obj {
         uint32_t val;
     } flags;
     int periph_idx;                                 // Peripheral index of this port. Used for initialization check
+#if DWC_DMA_MODE_BUFFER
     int num_pipes_intr_active;                      // Number of INTR pipes (Buffer DMA mode) with an in-flight transfer. The SOF interrupt is enabled/disabled based on this.
     uint32_t sof_tick;                              // Software SOF tick for Buffer DMA periodic scheduling. Unlike HFNUM, it does not wrap every 0x4000 frames.
+    uint32_t last_sof_frame;                        /**< HFNUM value used to account for missed SOF interrupts. */
+#endif // DWC_DMA_MODE_BUFFER
     // FIFO related
     usb_dwc_hal_fifo_config_t fifo_config;          // FIFO config to be applied at HAL level
     // Port callback and context
@@ -366,6 +380,26 @@ struct port_obj {
 // With s_port_inited[] we can check if a port has been initialized -> to provide singleton handle for each root port
 // Each peripheral is a root port
 static bool s_port_inited[HCD_NUM_PORTS] = {0};
+
+/**
+ * @brief Check whether a pipe uses split transactions
+ *
+ * A pipe uses split transactions when its endpoint characteristics carry a transaction translator (TT) route.
+ * The device is full-/low-speed behind a high-speed hub, so every transaction on the pipe is translated by the TT in that hub.
+ * The route is validated at pipe allocation to be either fully zero or fully valid, so hub_addr alone is decisive.
+ *
+ * @param[in] pipe Pipe object
+ * @return true for a split pipe, false for a non-split or descriptor DMA pipe
+ */
+static inline bool pipe_is_split(const pipe_t *pipe)
+{
+#if DWC_DMA_MODE_BUFFER
+    return pipe->ep_char.split.hub_addr != 0;
+#else
+    (void)pipe;
+    return false;
+#endif // DWC_DMA_MODE_BUFFER
+}
 
 // ------------------------------------------------- Forward Declare ---------------------------------------------------
 
@@ -631,11 +665,11 @@ static inline void _slot_capture_chan_state(pipe_t *pipe, urb_slot_t *urb_slot, 
 #else // DWC_DMA_MODE_DESC
 
 /**
- * @brief Account for an INTR pipe (Buffer DMA mode) gaining or losing an in-flight transfer
+ * @brief Account for a buffer DMA pipe gaining or losing an in-flight transfer
  *
  * Buffer DMA periodic channels have no hardware frame-list scheduler, so the HCD arms each (micro)frame's transaction
- * itself, driven by the SOF interrupt: _sw_frame_list_scheduler(). The SOF interrupt is kept enabled while at least one
- * INTR pipe has an in-flight transfer. Otherwise not needed
+ * itself, driven by the SOF interrupt: _sw_frame_list_scheduler(). Split transactions also use this scheduler.
+ * The SOF interrupt is kept enabled while at least one such pipe has an in-flight transfer. Otherwise not needed
  *
  * @param port Port object
  * @param acquire true: the pipe just gained an in-flight transfer, false: it just lost one
@@ -644,6 +678,7 @@ static inline void _port_intr_pipe_record(port_t *port, bool acquire)
 {
     if (acquire) {
         if (port->num_pipes_intr_active++ == 0) {
+            port->last_sof_frame = usb_dwc_hal_port_get_cur_frame_num(port->hal);
             usb_dwc_hal_port_sof_intr_enable(port->hal);
         }
     } else {
@@ -664,6 +699,11 @@ static inline void _slot_capture_chan_state(pipe_t *pipe, urb_slot_t *urb_slot, 
 {
     const bool canceled = urb_slot->status_flags.was_canceled;
     const hcd_pipe_event_t pipe_event = urb_slot->status_flags.pipe_event;
+
+    if (urb_slot->status_flags.executing && pipe_is_split(pipe) && pipe->ep_char.type != USB_DWC_XFER_TYPE_INTR) {
+        _port_intr_pipe_record(pipe->port, false);
+    }
+    pipe->split_pending = SPLIT_PENDING_NONE;
 
     switch (pipe->ep_char.type) {
     case USB_DWC_XFER_TYPE_CTRL:
@@ -1189,12 +1229,12 @@ static inline void _slot_arm_intr(pipe_t *pipe, urb_slot_t *urb_slot)
 }
 
 /**
- * @brief Service the periodic (INTR) Buffer DMA schedule on a Start Of Frame (SOF) interrupt
+ * @brief Service the periodic Buffer DMA schedule on a Start Of Frame (SOF) interrupt
  * @note This is the software equivalent of the hardware frame-list scheduler used in Scatter/Gather DMA mode,
  * which Buffer DMA does not have (DWC_otg programming guide §5.2 vs §6.5).
  *
  * Scans the port's active pipes for INTR pipes that have an in-flight transfer waiting for its next scheduled
- * (micro)frame, and arms those that are now due.
+ * (micro)frame, and arms those that are now due, including split phases for the transaction translator.
  *
  * @param port Port object
  */
@@ -1205,20 +1245,31 @@ static void _sw_frame_list_scheduler(port_t *port)
     }
     pipe_t *pipe;
     TAILQ_FOREACH(pipe, &port->pipes_active_tailq, tailq_entry) {
-        if (pipe->ep_char.type != USB_DWC_XFER_TYPE_INTR
-                || pipe->state != HCD_PIPE_STATE_ACTIVE
+        if (pipe->state != HCD_PIPE_STATE_ACTIVE
                 || !pipe->urb_slot_ring.is_executing
                 || usb_dwc_hal_chan_is_active(pipe->chan_obj)) {
-            continue;  // Not a periodic pipe, halted/suspended/deferred, nothing in-flight, or already armed
+            continue;  // Not halted/suspended/deferred, nothing in-flight, or already armed
         }
         const uint32_t next_service_tick = port->sof_tick + 1;
-        // The largest deadline distance is the 32768-microframe HS bInterval, well within the signed-delta range.
-        if ((int32_t)(next_service_tick - pipe->next_due_tick) < 0) {
-            continue;  // The next service frame is not due yet
+        if (pipe_is_split(pipe)) {
+            // Split pipes are not armed on a periodic schedule: each halted split phase leaves a pending
+            // start-/complete-split behind (set by the split event handlers), re-armed once its due microframe arrives.
+            if ((int32_t)(next_service_tick - pipe->split_due_tick) >= 0 && (pipe->split_pending != SPLIT_PENDING_NONE)) {
+                // Consume the pending phase before re-enabling the channel; the next phase's event sets a new one
+                const bool complete = pipe->split_pending == SPLIT_PENDING_COMPLETE;
+                pipe->split_pending = SPLIT_PENDING_NONE;
+                usb_dwc_hal_chan_continue_split(port->hal, pipe->chan_obj, complete);
+            }
+            continue;
         }
-        _slot_arm_intr(pipe, pipe->urb_slots[pipe->urb_slot_ring.rd_idx]);
+        // The largest deadline distance is the 32768-microframe HS bInterval, well within the signed-delta range.
+        if ((int32_t)(next_service_tick - pipe->next_due_tick) >= 0 && (pipe->ep_char.type == USB_DWC_XFER_TYPE_INTR)) {
+            // The next service frame for interrupt transfer is due
+            _slot_arm_intr(pipe, pipe->urb_slots[pipe->urb_slot_ring.rd_idx]);
+        }
     }
 }
+
 #endif // DWC_DMA_MODE_BUFFER
 
 // ----------------- Interrupt Handlers --------------------
@@ -1295,6 +1346,21 @@ static hcd_port_event_t USB_HOST_ISR_ATTR _intr_hdlr_hprt(port_t *port, usb_dwc_
         break;
     }
     }
+    if (!port->flags.conn_dev_ena &&
+            (hal_port_event == USB_DWC_HAL_PORT_EVENT_DISCONN ||
+             hal_port_event == USB_DWC_HAL_PORT_EVENT_DISABLED ||
+             hal_port_event == USB_DWC_HAL_PORT_EVENT_OVRCUR ||
+             hal_port_event == USB_DWC_HAL_PORT_EVENT_OVRCUR_CLR)) {
+        pipe_t *pipe;
+        TAILQ_FOREACH(pipe, &port->pipes_active_tailq, tailq_entry) {
+            if (pipe_is_split(pipe) && pipe->cs_flags.waiting_halt &&
+                    pipe->task_waiting_pipe_notif != NULL) {
+                usb_dwc_hal_chan_mark_halted(pipe->chan_obj);
+                pipe->state = HCD_PIPE_STATE_HALTED;
+                *yield |= _internal_pipe_event_notify(pipe, true);
+            }
+        }
+    }
     return port_event;
 }
 
@@ -1323,9 +1389,31 @@ static inline hcd_pipe_event_t _channel_hw_error(pipe_t *pipe, usb_dwc_hal_chan_
     const usb_dwc_hal_chan_error_t chan_error = usb_dwc_hal_chan_get_error(chan_obj);
 
 #if DWC_DMA_MODE_BUFFER
-    if (pipe->ep_char.type == USB_DWC_XFER_TYPE_INTR) {
+    // Periodic split is rejected at pipe allocation, so a split pipe is always CTRL/BULK here
+    if (pipe_is_split(pipe)) {
+        if (chan_error == USB_DWC_HAL_CHAN_ERROR_NAK) {
+            // NAK (TT busy, or the device NAKed) is not a failure: retry the transaction from the start-split
+            pipe->xact_err_cnt = 0;
+            pipe->split_pending = SPLIT_PENDING_START;
+            pipe->split_due_tick = pipe->port->sof_tick + 1;
+            return HCD_PIPE_EVENT_NONE;
+        }
+        if (chan_error == USB_DWC_HAL_CHAN_ERROR_XACT_ERR && pipe->xact_err_cnt < XACT_ERR_RETRY_LIMIT) {
+            pipe->xact_err_cnt++;
+            if (chan_obj->flags.split_complete) {
+                // A corrupted complete-split response must be retried before starting another transaction.
+                usb_dwc_hal_chan_continue_split(pipe->port->hal, chan_obj, true);
+                return HCD_PIPE_EVENT_NONE;
+            }
+            // The start-split itself failed: retry the whole transaction
+            pipe->split_pending = SPLIT_PENDING_START;
+            pipe->split_due_tick = pipe->port->sof_tick + 1;
+            return HCD_PIPE_EVENT_NONE;
+        }
+        // STALL/BblErr or exhausted retries: fall through to the generic failure path below
+    } else if (pipe->ep_char.type == USB_DWC_XFER_TYPE_INTR) {
         /*
-         * Periodic (interrupt) channels in Buffer DMA mode get one transaction attempt per (micro)frame. The core does
+         * Non-split periodic (interrupt) channels in Buffer DMA mode get one transaction attempt per (micro)frame. The core does
          * not retry within the (micro)frame, and self-halts regardless of the outcome (programming guide §5.2, §3.5).
          * Per the guide's ISR model (§5.2.1.2 for IN, §5.2.2.2 for OUT):
          * - NAK and DataTglErr are not failures (the endpoint simply had no data, or a benign toggle hiccup) and reset the XactErr streak.
@@ -1499,6 +1587,25 @@ static hcd_pipe_event_t USB_HOST_ISR_ATTR _intr_hdlr_chan(pipe_t *pipe, usb_dwc_
         *yield |= _internal_pipe_event_notify(pipe, true);
         break;
     }
+#if DWC_DMA_MODE_BUFFER
+    case USB_DWC_HAL_CHAN_EVENT_SPLIT_ACK:
+        // Start-split accepted by the TT: schedule the complete-split
+        pipe->xact_err_cnt = 0;
+        pipe->split_pending = SPLIT_PENDING_COMPLETE;
+        pipe->split_due_tick = pipe->port->sof_tick + 1;
+        break;
+    case USB_DWC_HAL_CHAN_EVENT_SPLIT_NYET:
+        // The full-/low-speed transaction is still in progress: poll the complete-split again
+        pipe->split_pending = SPLIT_PENDING_COMPLETE;
+        pipe->split_due_tick = pipe->port->sof_tick + 1;
+        break;
+    case USB_DWC_HAL_CHAN_EVENT_SPLIT_NEXT:
+        // Packet completed, more remain: schedule the next start-split
+        pipe->xact_err_cnt = 0;
+        pipe->split_pending = SPLIT_PENDING_START;
+        pipe->split_due_tick = pipe->port->sof_tick + 1;
+        break;
+#endif // DWC_DMA_MODE_BUFFER
     case USB_DWC_HAL_CHAN_EVENT_NONE: {
         break;  // Nothing to do
     }
@@ -1534,9 +1641,12 @@ static void USB_HOST_ISR_ATTR intr_hdlr_main(void *arg)
 #if DWC_DMA_MODE_BUFFER
 
     //Check and service the periodic (INTR) schedule first. usb_dwc_hal_decode_intr() reads-and-clears the GINTSTS
-    //register, so SOF must be checked (and cleared) independently here
-    if (usb_dwc_hal_port_check_sof(port->hal)) {
-        port->sof_tick++;
+    //register, so SOF must be checked (and cleared) independently here. A SOF discarded by decode_intr() in this
+    //window is still counted: last_sof_frame is unchanged, so the HFNUM delta at the next SOF includes it.
+    if (usb_dwc_hal_port_check_sof(port->hal) && port->num_pipes_intr_active > 0) {
+        const uint32_t frame = usb_dwc_hal_port_get_cur_frame_num(port->hal);
+        port->sof_tick += (frame - port->last_sof_frame) & (USB_DWC_LL_HFNUM_FRAME_COUNT - 1);
+        port->last_sof_frame = frame;
         _sw_frame_list_scheduler(port);
     }
 #endif // DWC_DMA_MODE_BUFFER
@@ -2499,6 +2609,8 @@ static void urb_slot_free(urb_slot_t *urb_slot)
  *     polling period for Low-Speed, but Table 9-13 permits 1..255 (as accepted
  *     by Linux host), so the Table 9-13 range is enforced.
  *   - High-Speed: 1..16, encoding 2^(bInterval - 1) microframes.
+ * - Full-/low-speed devices on a high-speed root port require a valid TT route and buffer DMA.
+ * - Periodic split transactions are not supported.
  *
  * @param pipe_config Pipe configuration, including device speed and endpoint descriptor
  * @param port_speed Speed of the root port's connected device
@@ -2510,6 +2622,30 @@ static bool pipe_args_usb_compliance_verification(const hcd_pipe_config_t *pipe_
 {
     if (port_speed == USB_SPEED_LOW && pipe_config->dev_speed == USB_SPEED_FULL) {
         ESP_LOGE(HCD_DWC_TAG, "Low speed port does not support full speed pipe");
+        return false;
+    }
+
+    // Needs split, if port is HIGH and device is FULL or LOW
+    const bool needs_split = port_speed == USB_SPEED_HIGH && pipe_config->dev_speed < USB_SPEED_HIGH;
+    const bool split_route_set = pipe_config->split_hub_addr != 0;
+    // Split route must be provided exactly when the pipe needs split transactions
+    if (needs_split != split_route_set) {
+        ESP_LOGE(HCD_DWC_TAG, "Invalid split transaction route");
+        return false;
+    }
+    const bool hub_addr_valid = pipe_config->split_hub_addr <= 127;
+    const bool hub_port_valid = pipe_config->split_hub_port >= 1 && pipe_config->split_hub_port <= 127;
+    // For split pipes, the TT route must be valid: hub address and port both in range 1..127
+    if (needs_split && !(hub_addr_valid && hub_port_valid)) {
+        ESP_LOGE(HCD_DWC_TAG, "Invalid split transaction route");
+        return false;
+    }
+    if (needs_split && DWC_DMA_MODE_DESC) {
+        ESP_LOGE(HCD_DWC_TAG, "Split transactions require buffer DMA");
+        return false;
+    }
+    if (needs_split && (type == USB_TRANSFER_TYPE_INTR || type == USB_TRANSFER_TYPE_ISOCHRONOUS)) {
+        ESP_LOGE(HCD_DWC_TAG, "Periodic split transactions are not supported");
         return false;
     }
 
@@ -2568,6 +2704,16 @@ static bool pipe_alloc_hcd_support_verification(usb_dwc_hal_context_t *hal, cons
     return true;
 }
 
+/**
+ * @brief Derive channel characteristics and scheduling interval from the pipe configuration
+ *
+ * @param[in] pipe_config Device and endpoint configuration
+ * @param[in] type Endpoint transfer type
+ * @param[in] is_default_pipe Whether this is the default control pipe
+ * @param[in] pipe_idx Allocation index used as the periodic schedule offset
+ * @param[in] port_speed Root port speed
+ * @param[out] ep_char Channel characteristics
+ */
 static void pipe_set_ep_char(const hcd_pipe_config_t *pipe_config, usb_transfer_type_t type, bool is_default_pipe, int pipe_idx, usb_speed_t port_speed, usb_dwc_hal_ep_char_t *ep_char)
 {
     // Initialize EP characteristics
@@ -2597,6 +2743,13 @@ static void pipe_set_ep_char(const hcd_pipe_config_t *pipe_config, usb_transfer_
     }
     ep_char->dev_addr = pipe_config->dev_addr;
     ep_char->ls_via_fs_hub = 0;
+#if DWC_DMA_MODE_BUFFER
+    ep_char->split.hub_addr = pipe_config->split_hub_addr;
+    ep_char->split.hub_port = pipe_config->split_hub_port;
+    if (ep_char->split.hub_addr && pipe_config->dev_speed == USB_SPEED_LOW) {
+        ep_char->ls_via_fs_hub = 1;
+    }
+#endif
     if (pipe_idx > 0) {
         // TODO: remove warning after IDF-12986
         if (port_speed == USB_SPEED_FULL && pipe_config->dev_speed == USB_SPEED_LOW) {
@@ -2643,12 +2796,24 @@ static esp_err_t _pipe_cmd_halt(pipe_t *pipe)
         // Channel is not halted, we need to request and wait for a haltWe need to wait for channel to be halted.
         pipe->cs_flags.waiting_halt = 1;
         _internal_pipe_event_wait(pipe);
+        pipe->cs_flags.waiting_halt = 0;
         // State should have been updated in the ISR
         assert(pipe->state == HCD_PIPE_STATE_HALTED);
     } else {
         // We are already halted, just need to update the state
         usb_dwc_hal_chan_mark_halted(pipe->chan_obj);
         pipe->state = HCD_PIPE_STATE_HALTED;
+    }
+    if (pipe_is_split(pipe) && pipe->urb_slot_ring.is_executing) {
+        // A split URB may be waiting between phases, or the root port may have gone away during halt.
+        _slot_done(pipe, pipe->chan_obj, HCD_PIPE_EVENT_NONE, pipe->port->flags.conn_dev_ena);
+        _slot_parse(pipe);
+        pipe->last_event = HCD_PIPE_EVENT_URB_DONE;
+        if (pipe->callback != NULL) {
+            HCD_EXIT_CRITICAL();
+            pipe->callback((hcd_pipe_handle_t)pipe, pipe->last_event, pipe->callback_arg, false);
+            HCD_ENTER_CRITICAL();
+        }
     }
     ret = ESP_OK;
 exit:
@@ -2806,7 +2971,7 @@ esp_err_t hcd_pipe_alloc(hcd_port_handle_t port_hdl, const hcd_pipe_config_t *pi
     pipe->urb_slot_ring.num_to_fill = NUM_XFER_SLOTS;
     pipe->port = port;
     pipe->chan_obj = chan_obj;
-    usb_dwc_hal_ep_char_t ep_char;
+    usb_dwc_hal_ep_char_t ep_char = {0};
     pipe_set_ep_char(pipe_config, type, is_default, pipe_idx, port_speed, &ep_char);
     memcpy(&pipe->ep_char, &ep_char, sizeof(usb_dwc_hal_ep_char_t));
     pipe->state = HCD_PIPE_STATE_ACTIVE;
@@ -3450,6 +3615,11 @@ static inline void _slot_exec_ctrl(pipe_t *pipe, urb_slot_t *urb_slot)
 {
     urb_slot->status_flags.executing = 1;
     pipe->urb_slot_ring.is_executing = 1;
+    // Split transaction phases are re-armed by the SOF-driven scheduler, so a split pipe must keep the SOF
+    // interrupt enabled while it has an in-flight slot, same as an INTR pipe
+    if (pipe_is_split(pipe)) {
+        _port_intr_pipe_record(pipe->port, true);
+    }
     _slot_exec_ctrl_stage(pipe, urb_slot, CTRL_XFER_STAGE_SETUP);
 }
 
@@ -3491,6 +3661,11 @@ static inline void _slot_exec_bulk(pipe_t *pipe, urb_slot_t *urb_slot)
     urb_slot->status_flags.executing = 1;
     pipe->urb_slot_ring.is_executing = 1;
     pipe->xact_err_cnt = 0;
+    // Split transaction phases are re-armed by the SOF-driven scheduler, so a split pipe must keep the SOF
+    // interrupt enabled while it has an in-flight slot, same as an INTR pipe
+    if (pipe_is_split(pipe)) {
+        _port_intr_pipe_record(pipe->port, true);
+    }
     usb_dwc_hal_chan_set_dir(pipe->chan_obj, is_in);
     usb_dwc_hal_chan_activate_buffer(pipe->port->hal, pipe->chan_obj, &xfer);
 }
@@ -3751,7 +3926,7 @@ static inline bool _slot_check_done_ctrl(pipe_t *pipe)
 {
     // The HW can't handle two transactions with preamble in one frame.
     // TODO: IDF-12986
-    if (pipe->ep_char.ls_via_fs_hub) {
+    if (pipe->ep_char.ls_via_fs_hub && !pipe_is_split(pipe)) {
         esp_rom_delay_us(1000);
     }
     urb_slot_t *slot_inflight = pipe->urb_slots[pipe->urb_slot_ring.rd_idx];
