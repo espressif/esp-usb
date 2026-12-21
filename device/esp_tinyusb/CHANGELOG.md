@@ -1,4 +1,4 @@
-## [Unreleased]
+## 3.0.2
 
 - tinyusb: Update from version `0.21.0~6` to `0.21.0~7`. [git diff](https://github.com/espressif/tinyusb/compare/v0.21.0.6...espressif:tinyusb:v0.21.0.7).
   - DWC2 rejects an IN endpoint number beyond the implemented TX FIFOs, so SET_CONFIGURATION fails. On ESP32-S2, ESP32-S3, ESP32-H4, and ESP32-P4 full-speed that limit is 5 IN FIFOs including EP0 (IN endpoints 0–4) ([tinyusb#4280](https://github.com/hathach/tinyusb/pull/4280)).
