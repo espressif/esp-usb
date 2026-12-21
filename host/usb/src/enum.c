@@ -55,6 +55,9 @@ typedef enum {
     ENUM_STAGE_CHECK_SHORT_CONFIG_DESC,     /**< Save wTotalLength of the short config desc */
     ENUM_STAGE_GET_FULL_CONFIG_DESC,        /**< Get the full config desc (wLength is the saved wTotalLength) */
     ENUM_STAGE_CHECK_FULL_CONFIG_DESC,      /**< Check the full config desc, fill it into the device object in USBH */
+    // Set Configuration
+    ENUM_STAGE_SET_CONFIG,                  /**< Send SET_CONFIGURATION request */
+    ENUM_STAGE_CHECK_CONFIG,                /**< Check that SET_CONFIGURATION request was successful */
     // Get String Descriptors
     ENUM_STAGE_GET_SHORT_LANGID_TABLE,      /**< Get the header of the LANGID table string descriptor */
     ENUM_STAGE_CHECK_SHORT_LANGID_TABLE,    /**< Save the bLength of the LANGID table string descriptor */
@@ -72,9 +75,6 @@ typedef enum {
     ENUM_STAGE_CHECK_SHORT_SER_STR_DESC,    /**< Save the bLength of the iSerialNumber string descriptor */
     ENUM_STAGE_GET_FULL_SER_STR_DESC,       /**< Get the full iSerialNumber string descriptor */
     ENUM_STAGE_CHECK_FULL_SER_STR_DESC,     /**< Check and fill the full iSerialNumber string descriptor */
-    // Set Configuration
-    ENUM_STAGE_SET_CONFIG,                  /**< Send SET_CONFIGURATION request */
-    ENUM_STAGE_CHECK_CONFIG,                /**< Check that SET_CONFIGURATION request was successful */
     // Terminal stages
     ENUM_STAGE_COMPLETE,                    /**< Successful enumeration complete. */
     ENUM_STAGE_CANCEL,                      /**< Cancel enumeration. Free device resources */
@@ -96,6 +96,8 @@ const char *const enum_stage_strings[] = {
     "CHECK_SHORT_CONFIG_DESC",
     "GET_FULL_CONFIG_DESC",
     "CHECK_FULL_CONFIG_DESC",
+    "SET_CONFIG",
+    "CHECK_CONFIG",
     "GET_SHORT_LANGID_TABLE",
     "CHECK_SHORT_LANGID_TABLE",
     "GET_FULL_LANGID_TABLE",
@@ -112,8 +114,6 @@ const char *const enum_stage_strings[] = {
     "CHECK_SHORT_SER_STR_DESC",
     "GET_FULL_SER_STR_DESC",
     "CHECK_FULL_SER_STR_DESC",
-    "SET_CONFIG",
-    "CHECK_CONFIG",
     "COMPLETE",
     "CANCEL",
 };
@@ -1046,8 +1046,8 @@ static bool set_next_stage(bool last_stage_pass)
             // Couldn't get LANGID, skip the rest of the string descriptors
             case ENUM_STAGE_CHECK_SHORT_SER_STR_DESC:
             case ENUM_STAGE_CHECK_FULL_SER_STR_DESC:
-                // iSerialNumber string failed. Jump to Set Configuration and complete enumeration process.
-                next_stage = ENUM_STAGE_SET_CONFIG;
+                // Configuration is already set; finish without the optional strings.
+                next_stage = ENUM_STAGE_COMPLETE;
                 break;
             case ENUM_STAGE_CHECK_SHORT_MANU_STR_DESC:
             case ENUM_STAGE_CHECK_FULL_MANU_STR_DESC:
