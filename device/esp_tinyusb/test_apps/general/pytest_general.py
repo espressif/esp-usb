@@ -149,6 +149,34 @@ def test_usb_device_dconn_detection(dut: IdfDut) -> None:
     _TARGET_CONFIGS,
     indirect=['target'],
 )
+def test_usb_device_ep_addr(dut: IdfDut) -> None:
+    '''
+    Test to verify that endpoint addresses beyond the USB device controller limits are rejected.
+
+    Test procedure:
+    1. Run the [ep_addr] tag tests: sweeps the endpoint addresses, every supported address
+       must enumerate, the first unsupported address must not.
+    2. Expect the TinyUSB assert rejecting the unsupported IN address (DFIFO allocation).
+    3. Expect the TinyUSB assert rejecting the unsupported OUT address (usbd endpoint open).
+    '''
+    dut.expect_exact('Press ENTER to see the list of tests.')
+    dut.write('[ep_addr]')
+    dut.expect_exact('Running Device: Endpoint addresses IN...')
+    dut.expect(r'dfifo_alloc \d+: ASSERT FAILED')
+    dut.expect_exact('Device: Endpoint addresses IN:PASS')
+    dut.expect_exact('Running Device: Endpoint addresses OUT...')
+    # esp32p4: the unsupported OUT address expectation is skipped
+    if dut.target != 'esp32p4':
+        dut.expect(r'usbd_edpt_open \d+: ASSERT FAILED')
+    dut.expect_exact('Device: Endpoint addresses OUT:PASS')
+
+
+@pytest.mark.usb_device
+@pytest.mark.parametrize(
+    'config, target',
+    _TARGET_CONFIGS,
+    indirect=['target'],
+)
 def test_usb_teardown_device(dut: IdfDut) -> None:
     dut.expect_exact('Press ENTER to see the list of tests.')
     dut.write('[teardown]')

@@ -1,5 +1,5 @@
 /*
- * SPDX-FileCopyrightText: 2025 Espressif Systems (Shanghai) CO LTD
+ * SPDX-FileCopyrightText: 2025-2026 Espressif Systems (Shanghai) CO LTD
  *
  * SPDX-License-Identifier: Apache-2.0
  */
@@ -23,6 +23,14 @@ void test_device_release(void);
  * Waits the tusb_mount_cb() which indicates the device connected to the Host and enumerated.
  */
 void test_device_wait(void);
+
+/**
+ * @brief Wait for the device attachment without asserting the result
+ *
+ * @param[in] timeout_ms Timeout in milliseconds
+ * @return true if the device attached within the timeout, false otherwise
+ */
+bool test_device_wait_attach(uint32_t timeout_ms);
 
 /**
  * @brief TinyUSB callback for device mount.
