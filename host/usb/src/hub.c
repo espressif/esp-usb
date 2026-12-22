@@ -189,11 +189,13 @@ static dev_tree_node_t *dev_tree_node_get_by_uid(unsigned int node_uid)
  * @param parent Parent hub handle (NULL for root port devices)
  * @param port_num Root port index (for root devices) or downstream port number (for external hubs)
  * @param speed Enumerated device speed
- * @return esp_err_t
+ * @return ESP_OK on success, or an error from route lookup, allocation, or USBH device registration
  */
 static esp_err_t dev_tree_node_new(ext_hub_handle_t parent, uint8_t port_num, usb_speed_t speed)
 {
     esp_err_t ret;
+    uint8_t split_hub_addr = 0;
+    uint8_t split_hub_port = 0;
 
     // Get root port handle of the new device
     hcd_port_handle_t root_port_hdl = NULL;
@@ -208,6 +210,13 @@ static esp_err_t dev_tree_node_new(ext_hub_handle_t parent, uint8_t port_num, us
 #endif // ENABLE_USB_HUBS
     }
     HUB_DRIVER_CHECK(root_port_hdl != NULL, ESP_ERR_INVALID_ARG);
+
+#ifdef ENABLE_USB_HUBS
+    if (parent != NULL && speed != USB_SPEED_HIGH) {
+        ESP_RETURN_ON_ERROR(ext_hub_get_split_route(parent, port_num, &split_hub_addr, &split_hub_port),
+                            HUB_DRIVER_TAG, "Failed to get split route");
+    }
+#endif // ENABLE_USB_HUBS
 
     // Allocate memory for a new device tree node
     dev_tree_node_t *dev_tree_node = heap_caps_calloc(1, sizeof(dev_tree_node_t), MALLOC_CAP_DEFAULT);
@@ -236,6 +245,8 @@ static esp_err_t dev_tree_node_new(ext_hub_handle_t parent, uint8_t port_num, us
         // TODO: IDF-10023 Move parent-child tree management responsibility to Hub Driver
         .parent_dev_hdl = NULL,
         .parent_port_num = port_num,
+        .split_hub_addr = split_hub_addr,
+        .split_hub_port = split_hub_port,
     };
 
     ret = usbh_devs_add(&params);
@@ -389,6 +400,13 @@ static void ext_port_callback(void *user_arg)
     p_hub_driver_obj->constant.proc_req_cb(USB_PROC_REQ_SOURCE_HUB, false, p_hub_driver_obj->constant.proc_req_cb_arg);
 }
 
+/**
+ * @brief Handle external port connection, reset, and disconnection events
+ *
+ * @param[in] port_hdl External port reporting the event
+ * @param[in] event Port event to process
+ * @param[in] arg Callback argument (unused)
+ */
 static void ext_port_event_callback(ext_port_hdl_t port_hdl, ext_port_event_t event, void *arg)
 {
     uint8_t port_num;
@@ -404,17 +422,21 @@ static void ext_port_event_callback(ext_port_hdl_t port_hdl, ext_port_event_t ev
             goto new_ds_dev_err;
         }
 
+#ifndef CONFIG_USB_HOST_DMA_MODE_BUFFER
+        // Scatter-Gather DMA has no split transaction support: reject FS/LS devices behind a HS hub
         usb_speed_t parent_speed;
         ESP_ERROR_CHECK(ext_hub_get_speed(ext_hub_hdl, &parent_speed));
         if (parent_speed == USB_SPEED_HIGH) {
             if (port_speed != parent_speed) {
-                ESP_LOGE(HUB_DRIVER_TAG, "Connected device is %s, transaction translator (TT) is not supported",
+                ESP_LOGE(HUB_DRIVER_TAG, "Connected device is %s, split transactions are not supported "
+                         "in Scatter-Gather DMA, switch to buffer DMA",
                 (const char *[]) {
                     "LS", "FS", "HS"
                 }[port_speed]);
                 goto new_ds_dev_err;
             }
         }
+#endif // !CONFIG_USB_HOST_DMA_MODE_BUFFER
 
         if (dev_tree_node_new(ext_hub_hdl, port_num, port_speed) != ESP_OK) {
             ESP_LOGE(HUB_DRIVER_TAG, "Failed to add new downstream device");

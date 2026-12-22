@@ -107,6 +107,26 @@ esp_err_t ext_hub_get_speed(ext_hub_handle_t ext_hub_hdl, usb_speed_t *speed);
 hcd_port_handle_t ext_hub_get_root_port(ext_hub_handle_t ext_hub_hdl);
 
 /**
+ * @brief Get the split transaction route for a full/low-speed child of an external hub
+ *
+ * A high-speed hub supplies its own address and downstream port; a full-speed hub passes on its own route.
+ * Both values are zero when no split transaction is required.
+ *
+ * @param[in] ext_hub_hdl External hub handle
+ * @param[in] port_num One-based downstream port number
+ * @param[out] split_hub_addr Address of the high-speed hub containing the transaction translator
+ * @param[out] split_hub_port High-speed hub port at the transition to full/low speed
+ *
+ * @return
+ *    - ESP_OK: Route obtained successfully
+ *    - ESP_ERR_NOT_ALLOWED: External hub driver is not installed
+ *    - ESP_ERR_INVALID_ARG: A pointer is NULL or port_num is zero
+ *    - ESP_ERR_NOT_FOUND: External hub is not in the device list
+ */
+esp_err_t ext_hub_get_split_route(ext_hub_handle_t ext_hub_hdl, uint8_t port_num,
+                                  uint8_t *split_hub_addr, uint8_t *split_hub_port);
+
+/**
  * @brief Add new device
  *
  * After attaching new device:

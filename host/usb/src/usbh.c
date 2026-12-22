@@ -91,6 +91,8 @@ struct device_s {
         usb_device_handle_t parent_dev_hdl;         /**< Device's parent device handle. NULL if device is connected to the root port */
         uint8_t parent_port_num;                           /**< Device's parent port number. 0 if device connected to the root port */
         usb_speed_t speed;                          /**< Device's speed */
+        uint8_t split_hub_addr;                     /**< High-speed transaction translator hub address, or zero */
+        uint8_t split_hub_port;                     /**< High-speed hub transition port, or zero */
         unsigned int uid;                           /**< Device's Unique ID */
         /*
         These fields are can only be changed when enum_lock is set, thus can be treated as constant
@@ -319,6 +321,16 @@ static bool transfer_check_usb_compliance(usb_transfer_t *transfer, usb_transfer
 // ----------------------------- Allocation ------------------------------------
 // -----------------------------------------------------------------------------
 
+/**
+ * @brief Allocate a non-default endpoint and its HCD pipe
+ *
+ * @param[in] dev_obj Device that owns the endpoint
+ * @param[in] ep_desc Endpoint descriptor retained by the endpoint object
+ * @param[in] ep_config Endpoint callback and context configuration
+ * @param[out] ep_obj_ret Allocated endpoint on success
+ *
+ * @return ESP_OK on success, ESP_ERR_NO_MEM on allocation failure, or an HCD pipe allocation error
+ */
 static esp_err_t endpoint_alloc(device_t *dev_obj, const usb_ep_desc_t *ep_desc, usbh_ep_config_t *ep_config, endpoint_t **ep_obj_ret)
 {
     esp_err_t ret;
@@ -330,13 +342,15 @@ static esp_err_t endpoint_alloc(device_t *dev_obj, const usb_ep_desc_t *ep_desc,
         return ESP_ERR_NO_MEM;
     }
     // Allocate the EP's underlying pipe
-    hcd_pipe_config_t pipe_config = {
+    const hcd_pipe_config_t pipe_config = {
         .callback = epN_pipe_callback,
         .callback_arg = (void *)ep_obj,
         .context = ep_config->context,
         .ep_desc = ep_desc,
         .dev_speed = dev_obj->constant.speed,
         .dev_addr = dev_obj->constant.address,
+        .split_hub_addr = dev_obj->constant.split_hub_addr,
+        .split_hub_port = dev_obj->constant.split_hub_port,
     };
     ret = hcd_pipe_alloc(dev_obj->constant.port_hdl, &pipe_config, &pipe_hdl);
     if (ret != ESP_OK) {
@@ -370,6 +384,14 @@ static void endpoint_free(endpoint_t *ep_obj)
     heap_caps_free(ep_obj);
 }
 
+/**
+ * @brief Allocate a device object and its default control pipe
+ *
+ * @param[in] params Device connection parameters, including the route required before EP0 allocation
+ * @param[out] dev_obj_ret Allocated device on success
+ *
+ * @return ESP_OK on success, ESP_ERR_NO_MEM on allocation failure, or an HCD pipe allocation error
+ */
 static esp_err_t device_alloc(usbh_dev_params_t *params, device_t **dev_obj_ret)
 {
     device_t *dev_obj = heap_caps_calloc(1, sizeof(device_t), MALLOC_CAP_DEFAULT);
@@ -379,13 +401,15 @@ static esp_err_t device_alloc(usbh_dev_params_t *params, device_t **dev_obj_ret)
 
     esp_err_t ret;
     // Allocate a pipe for EP0
-    hcd_pipe_config_t pipe_config = {
+    const hcd_pipe_config_t pipe_config = {
         .callback = ep0_pipe_callback,
         .callback_arg = (void *)dev_obj,
         .context = (void *)dev_obj,
         .ep_desc = NULL,    // No endpoint descriptor means we're allocating a pipe for EP0
         .dev_speed = params->speed,
         .dev_addr = 0,
+        .split_hub_addr = params->split_hub_addr,
+        .split_hub_port = params->split_hub_port,
     };
     hcd_pipe_handle_t default_pipe_hdl;
     ret = hcd_pipe_alloc(params->root_port_hdl, &pipe_config, &default_pipe_hdl);
@@ -400,6 +424,8 @@ static esp_err_t device_alloc(usbh_dev_params_t *params, device_t **dev_obj_ret)
     dev_obj->constant.parent_dev_hdl = params->parent_dev_hdl;
     dev_obj->constant.parent_port_num = params->parent_port_num;
     dev_obj->constant.speed = params->speed;
+    dev_obj->constant.split_hub_addr = params->split_hub_addr;
+    dev_obj->constant.split_hub_port = params->split_hub_port;
     dev_obj->constant.uid = params->uid;
     // Note: Enumeration related dev_obj->constant fields are initialized later using usbh_dev_set_...() functions
     // Write-back device object
@@ -1398,6 +1424,15 @@ esp_err_t usbh_dev_get_root_port_hdl(usb_device_handle_t dev_hdl, hcd_port_handl
     USBH_CHECK(dev_hdl != NULL && root_port_hdl != NULL, ESP_ERR_INVALID_ARG);
     device_t *dev_obj = (device_t *)dev_hdl;
     *root_port_hdl = dev_obj->constant.port_hdl;
+    return ESP_OK;
+}
+
+esp_err_t usbh_dev_get_split_route(usb_device_handle_t dev_hdl, uint8_t *split_hub_addr, uint8_t *split_hub_port)
+{
+    USBH_CHECK(dev_hdl != NULL && split_hub_addr != NULL && split_hub_port != NULL, ESP_ERR_INVALID_ARG);
+    device_t *dev_obj = (device_t *)dev_hdl;
+    *split_hub_addr = dev_obj->constant.split_hub_addr;
+    *split_hub_port = dev_obj->constant.split_hub_port;
     return ESP_OK;
 }
 

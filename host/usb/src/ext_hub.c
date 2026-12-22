@@ -1264,9 +1264,6 @@ static esp_err_t find_first_intf_desc(const usb_config_desc_t *config_desc, devi
 
             if (next_intf_desc->bInterfaceProtocol != USB_B_DEV_PROTOCOL_HUB_FS) {
                 // TODO: IDF-10059 Hubs support multiple TT (HS)
-                if (next_intf_desc->bInterfaceProtocol != USB_B_DEV_PROTOCOL_HUB_HS_NO_TT) {
-                    ESP_LOGW(EXT_HUB_TAG, "Transaction Translator has not been implemented yet");
-                }
 
                 switch (next_intf_desc->bInterfaceProtocol) {
                 case USB_B_DEV_PROTOCOL_HUB_HS_NO_TT:
@@ -1343,6 +1340,24 @@ hcd_port_handle_t ext_hub_get_root_port(ext_hub_handle_t ext_hub_hdl)
         return NULL;
     }
     return root_port_hdl;
+}
+
+esp_err_t ext_hub_get_split_route(ext_hub_handle_t ext_hub_hdl, uint8_t port_num, uint8_t *split_hub_addr, uint8_t *split_hub_port)
+{
+    EXT_HUB_CHECK(port_num != 0 && split_hub_addr != NULL && split_hub_port != NULL, ESP_ERR_INVALID_ARG);
+    usb_speed_t speed;
+    esp_err_t ret = ext_hub_get_speed(ext_hub_hdl, &speed);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    ext_hub_dev_t *ext_hub_dev = (ext_hub_dev_t *)ext_hub_hdl;
+    if (speed == USB_SPEED_HIGH) {
+        *split_hub_addr = ext_hub_dev->constant.dev_addr;
+        *split_hub_port = port_num;
+        return ESP_OK;
+    }
+    return usbh_dev_get_split_route(ext_hub_dev->constant.dev_hdl, split_hub_addr, split_hub_port);
 }
 
 esp_err_t ext_hub_new_dev(uint8_t dev_addr)

@@ -201,6 +201,7 @@ typedef struct {
  * @brief Pipe configuration structure
  *
  * @note The callback can be set to NULL if no callback is required (e.g., using HCD in a polling manner).
+ * @note Both split route fields are zero when no split transaction is required.
  */
 typedef struct {
     hcd_pipe_callback_t callback;           /**< HCD pipe event ISR callback */
@@ -209,6 +210,8 @@ typedef struct {
     const usb_ep_desc_t *ep_desc;           /**< Pointer to endpoint descriptor of the pipe */
     usb_speed_t dev_speed;                  /**< Speed of the device */
     uint8_t dev_addr;                       /**< Device address of the pipe */
+    uint8_t split_hub_addr;                 /**< Address of the high-speed hub containing the transaction translator */
+    uint8_t split_hub_port;                 /**< High-speed hub port at the transition to full/low speed */
 } hcd_pipe_config_t;
 
 // ---------------------------------------------------- HCD Port -------------------------------------------------------
