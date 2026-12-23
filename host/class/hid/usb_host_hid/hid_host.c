@@ -531,7 +531,7 @@ static bool hid_host_device_init_attempt(uint8_t dev_addr)
         ESP_ERROR_CHECK( hid_host_interface_list_create(hid_device, config_desc) );
     } else {
         usb_host_device_close(s_hid_driver->client_handle, dev_hdl);
-        ESP_LOGW(TAG, "No HID device at USB port %d", dev_addr);
+        ESP_LOGD(TAG, "No HID device at USB port %d", dev_addr);
     }
 
     return is_hid_device;
