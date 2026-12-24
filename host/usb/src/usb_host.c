@@ -692,7 +692,7 @@ esp_err_t usb_host_install(const usb_host_config_t *config)
                              config->fifo_settings_custom.nptx_fifo_lines != 0 ||
                              config->fifo_settings_custom.ptx_fifo_lines != 0;
     if (multi_port && custom_fifo) {
-        ESP_LOGW(USB_HOST_TAG, "fifo_settings_custom is not supported for dual port applications; use fifo_settings_custom_port. Default FIFO will be used");
+        ESP_LOGW(USB_HOST_TAG, "fifo_settings_custom is not supported for dual port applications and is ignored; use fifo_settings_custom_port instead");
     }
 
     esp_err_t ret;
