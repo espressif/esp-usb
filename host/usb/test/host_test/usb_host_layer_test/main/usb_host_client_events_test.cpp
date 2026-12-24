@@ -5,6 +5,8 @@
  */
 
 #include <cstdint>
+#include <string>
+#include <vector>
 #include <catch2/catch_test_macros.hpp>
 
 #include "esp_bit_defs.h"
@@ -16,7 +18,6 @@ extern "C" {
 #include "Mockhub.h"
 #include "Mockusbh.h"
 
-#if CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
     static usbh_event_cb_t s_usbh_event_cb;
     static void *s_usbh_event_cb_arg;
 
@@ -27,7 +28,6 @@ extern "C" {
         s_usbh_event_cb_arg = usbh_config->event_cb_arg;
         return ESP_OK;
     }
-#endif // CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
 
     static void client_event_cb(const usb_host_client_event_msg_t *event_msg, void *arg)
     {
@@ -43,10 +43,8 @@ class HostClientFixture {
 public:
     HostClientFixture()
     {
-#if CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
         s_usbh_event_cb = nullptr;
         s_usbh_event_cb_arg = nullptr;
-#endif // CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
 
         // skip_phy_setup skips usb_new_phy() / usb_del_phy(). USBH, Enum, and Hub stay mocked.
         usb_host_config_t config = {};
@@ -55,19 +53,15 @@ public:
         config.peripheral_map = BIT0;
 
         usbh_install_ExpectAnyArgsAndReturn(ESP_OK);
-#if CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
         usbh_install_AddCallback(usbh_install_capture_cb);
-#endif // CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
         enum_install_ExpectAnyArgsAndReturn(ESP_OK);
         hub_install_ExpectAnyArgsAndReturn(ESP_OK);
         hub_root_start_ExpectAndReturn(ESP_OK);
 
         REQUIRE(ESP_OK == usb_host_install(&config));
         installed = true;
-#if CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
-        // Common-handler tests invoke the captured USBH event callback to enqueue client events.
+        // Tests invoke the captured USBH event callback to enqueue client events.
         REQUIRE(s_usbh_event_cb != nullptr);
-#endif // CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
     }
 
     ~HostClientFixture()
@@ -125,6 +119,183 @@ TEST_CASE_METHOD(HostClientFixture, "USB Host client register and deregister", "
     // Deregistering the last client sets USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS in
     // lib_event_flags. usb_host_uninstall() requires lib_event_flags == 0, so
     // usb_host_lib_handle_events() must clear it before teardown.
+    uint32_t event_flags = 0;
+    REQUIRE(ESP_OK == usb_host_lib_handle_events(0, &event_flags));
+    REQUIRE(event_flags == USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS);
+}
+
+/* Two devices of one client, each with a claimed interface and an interrupt IN transfer in flight. USBH is mocked: device
+ * i has address i + 1 and one endpoint */
+namespace {
+
+constexpr int gone_device_count = 2;
+
+// Configuration with one interface and one interrupt IN endpoint
+const uint8_t gone_config_desc[] = {
+    0x09, 0x02, 0x19, 0x00, 0x01, 0x01, 0x00, 0x80, 0x32, // Configuration
+    0x09, 0x04, 0x00, 0x00, 0x01, 0x03, 0x00, 0x00, 0x00, // Interface 0
+    0x07, 0x05, 0x81, 0x03, 0x08, 0x00, 0x0A,             // Endpoint 0x81
+};
+
+struct gone_device {
+    usb_device_handle_t hdl;
+    usbh_ep_config_t ep_config;
+    urb_t *retired_urb; // What usbh_ep_dequeue_urb() returns next
+};
+
+struct {
+    gone_device devices[gone_device_count];
+    usb_host_client_handle_t client;
+    std::vector<std::string> order;
+    std::vector<esp_err_t> release_results;
+} s_gone;
+
+usb_device_handle_t gone_dev_hdl(int index)
+{
+    return reinterpret_cast<usb_device_handle_t>(&s_gone.devices[index]);
+}
+
+usbh_ep_handle_t gone_ep_hdl(int index)
+{
+    return reinterpret_cast<usbh_ep_handle_t>(&s_gone.devices[index].ep_config);
+}
+
+int gone_index(const void *hdl)
+{
+    for (int i = 0; i < gone_device_count; i++) {
+        if (hdl == gone_dev_hdl(i) || hdl == gone_ep_hdl(i)) {
+            return i;
+        }
+    }
+    FAIL("Unknown handle");
+    return -1;
+}
+
+// What USBH does when a device is lost: retire its transfer, then report the device gone
+void lose_device(int index)
+{
+    gone_device *dev = &s_gone.devices[index];
+    dev->retired_urb->transfer.status = USB_TRANSFER_STATUS_NO_DEVICE;
+    dev->ep_config.ep_cb(gone_ep_hdl(index), USBH_EP_EVENT_URB_DONE, dev->ep_config.ep_cb_arg, false);
+
+    usbh_event_data_t event = {};
+    event.event = USBH_EVENT_DEV_GONE;
+    event.dev_gone_data.dev_addr = index + 1;
+    event.dev_gone_data.dev_hdl = gone_dev_hdl(index);
+    hub_dev_gone_ExpectAndReturn(index + 1, ESP_ERR_NOT_FOUND);
+    s_usbh_event_cb(&event, s_usbh_event_cb_arg);
+}
+
+} // namespace
+
+extern "C" {
+
+    static void gone_transfer_cb(usb_transfer_t *transfer)
+    {
+        s_gone.order.push_back("transfer " + std::to_string(gone_index(transfer->device_handle)));
+    }
+
+    static void gone_client_event_cb(const usb_host_client_event_msg_t *event_msg, void *arg)
+    {
+        (void)arg;
+        REQUIRE(event_msg->event == USB_HOST_CLIENT_EVENT_DEV_GONE);
+        const int index = gone_index(event_msg->dev_gone.dev_hdl);
+        s_gone.order.push_back("gone " + std::to_string(index));
+        if (index == 0) {
+            // The second device is lost while the client still handles the first one
+            lose_device(1);
+        }
+        s_gone.release_results.push_back(usb_host_interface_release(s_gone.client, event_msg->dev_gone.dev_hdl, 0));
+    }
+
+} // extern "C"
+
+TEST_CASE_METHOD(HostClientFixture, "client gets the transfers of a device before its DEV_GONE", "[usb_host][client]")
+{
+    s_gone = {};
+    usbh_devs_open_Stub([](uint8_t dev_addr, usb_device_handle_t *dev_hdl, int) -> esp_err_t {
+        *dev_hdl = gone_dev_hdl(dev_addr - 1);
+        return ESP_OK;
+    });
+    usbh_dev_get_addr_Stub([](usb_device_handle_t dev_hdl, uint8_t *dev_addr, int) -> esp_err_t {
+        *dev_addr = gone_index(dev_hdl) + 1;
+        return ESP_OK;
+    });
+    usbh_dev_get_config_desc_Stub([](usb_device_handle_t, const usb_config_desc_t **config_desc, int) -> esp_err_t {
+        *config_desc = reinterpret_cast<const usb_config_desc_t *>(gone_config_desc);
+        return ESP_OK;
+    });
+    usbh_ep_alloc_Stub([](usb_device_handle_t dev_hdl, usbh_ep_config_t *ep_config, usbh_ep_handle_t *ep_hdl, int) -> esp_err_t {
+        const int index = gone_index(dev_hdl);
+        s_gone.devices[index].ep_config = *ep_config;
+        *ep_hdl = gone_ep_hdl(index);
+        return ESP_OK;
+    });
+    usbh_ep_get_handle_Stub([](usb_device_handle_t dev_hdl, uint8_t, usbh_ep_handle_t *ep_hdl, int) -> esp_err_t {
+        *ep_hdl = gone_ep_hdl(gone_index(dev_hdl));
+        return ESP_OK;
+    });
+    usbh_ep_get_context_Stub([](usbh_ep_handle_t ep_hdl, int) -> void* {
+        return s_gone.devices[gone_index(ep_hdl)].ep_config.context;
+    });
+    usbh_ep_enqueue_urb_Stub([](usbh_ep_handle_t ep_hdl, urb_t * urb, int) -> esp_err_t {
+        s_gone.devices[gone_index(ep_hdl)].retired_urb = urb;
+        return ESP_OK;
+    });
+    usbh_ep_dequeue_urb_Stub([](usbh_ep_handle_t ep_hdl, urb_t **urb, int) -> esp_err_t {
+        gone_device *dev = &s_gone.devices[gone_index(ep_hdl)];
+        *urb = dev->retired_urb;
+        dev->retired_urb = nullptr;
+        return ESP_OK;
+    });
+    usbh_ep_free_IgnoreAndReturn(ESP_OK);
+    usbh_dev_close_IgnoreAndReturn(ESP_OK);
+    hub_root_is_suspended_IgnoreAndReturn(false);
+
+    usb_host_client_config_t client_config = {
+        .is_synchronous = false,
+        .max_num_event_msg = 4,
+        .flags = {
+            .notify_dev_removed = 0,
+            .reserved31 = 0,
+        },
+        .async = {
+            .client_event_callback = gone_client_event_cb,
+            .callback_arg = nullptr,
+        },
+    };
+    REQUIRE(ESP_OK == usb_host_client_register(&client_config, &s_gone.client));
+
+    usb_transfer_t *transfers[gone_device_count] = {};
+    for (int i = 0; i < gone_device_count; i++) {
+        REQUIRE(ESP_OK == usb_host_device_open(s_gone.client, i + 1, &s_gone.devices[i].hdl));
+        REQUIRE(ESP_OK == usb_host_interface_claim(s_gone.client, s_gone.devices[i].hdl, 0, 0));
+        REQUIRE(ESP_OK == usb_host_transfer_alloc(8, 0, &transfers[i]));
+        transfers[i]->device_handle = s_gone.devices[i].hdl;
+        transfers[i]->bEndpointAddress = 0x81;
+        transfers[i]->num_bytes = 8;
+        transfers[i]->callback = gone_transfer_cb;
+        REQUIRE(ESP_OK == usb_host_transfer_submit(transfers[i]));
+    }
+
+    // Both devices are lost at almost the same time, for example with the hub that they are on
+    lose_device(0);
+#if CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
+    REQUIRE(ESP_OK == usb_host_common_clients_handle_events(10));
+#else
+    REQUIRE(ESP_OK == usb_host_client_handle_events(s_gone.client, 10));
+#endif // CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS
+
+    const std::vector<std::string> expected = {"transfer 0", "gone 0", "transfer 1", "gone 1"};
+    REQUIRE(s_gone.order == expected);
+    const std::vector<esp_err_t> all_released = {ESP_OK, ESP_OK};
+    REQUIRE(s_gone.release_results == all_released);
+
+    for (int i = 0; i < gone_device_count; i++) {
+        REQUIRE(ESP_OK == usb_host_transfer_free(transfers[i]));
+        REQUIRE(ESP_OK == usb_host_device_close(s_gone.client, s_gone.devices[i].hdl));
+    }
+    REQUIRE(ESP_OK == usb_host_client_deregister(s_gone.client));
     uint32_t event_flags = 0;
     REQUIRE(ESP_OK == usb_host_lib_handle_events(0, &event_flags));
     REQUIRE(event_flags == USB_HOST_LIB_EVENT_FLAGS_NO_CLIENTS);
