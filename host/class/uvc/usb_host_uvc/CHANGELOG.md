@@ -11,6 +11,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - Added the `UVC_VS_FORMAT_GREY` stream format (8-bit grayscale: `Y800`, `Y8`, `GREY` and Microsoft `L8_IR`), used by the infrared camera of Windows Hello webcams.
 
+### Fixed
+
+- Fixed payloads with a header longer than 12 bytes being dropped. Cameras that support the Microsoft extensions to UVC 1.5 append metadata to the header of the first payload of a frame, so each frame lost its beginning.
+
 ## [2.6.1] - 2026-12-01
 
 ### Added
