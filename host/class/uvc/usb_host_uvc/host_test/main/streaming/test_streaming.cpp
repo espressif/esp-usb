@@ -483,6 +483,81 @@ SCENARIO("Bulk stream frame reconstruction", "[streaming][bulk]")
     }
 }
 
+/**
+ * @brief Frame whose first payload header carries Microsoft metadata after the 12 standard bytes
+ *
+ * The header is the one that a Sandberg 134-40 (0C45:6366) sends in face authentication mode:
+ * MetadataId_FrameIllumination, 16 bytes, infrared lamp on.
+ */
+static void run_isoc_metadata_header_test(void)
+{
+    static const uint8_t metadata_header[] = {
+        0x1C, 0x8D, 0x65, 0x9C, 0x3A, 0x66, 0x6F, 0xAA, 0x3A, 0x66, 0xA5, 0x06,
+        0x06, 0x00, 0x00, 0x00, 0x10, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+    };
+    constexpr int num_packets = 3;
+    constexpr int packet_size = 128;
+
+    GIVEN("An isochronous stream with metadata in the payload header") {
+        std::vector<uint8_t> received;
+        uvc_stream_t stream = {};
+        stream.constant.cb_arg = &received;
+        stream.constant.frame_cb = [](const uvc_host_frame_t *frame, void *user_ctx) -> bool {
+            auto *received = static_cast<std::vector<uint8_t> *>(user_ctx);
+            received->insert(received->end(), frame->data, frame->data + frame->data_len);
+            return true;
+        };
+        const uvc_host_stream_format_t format = {640, 360, 30, UVC_VS_FORMAT_GREY};
+        REQUIRE(uvc_host_stream_unpause(&stream) == ESP_OK);
+        REQUIRE(uvc_frame_allocate(&stream, 1, num_packets * packet_size, 0, NULL) == ESP_OK);
+        uvc_frame_format_update(&stream, &format);
+
+        WHEN("A frame is sent") {
+            std::vector<uint8_t> buffer(num_packets * packet_size);
+            std::vector<uint8_t> expected;
+            std::vector<uint8_t> transfer_mem(sizeof(usb_transfer_t) + num_packets * sizeof(usb_isoc_packet_desc_t));
+            usb_transfer_t *transfer = new (transfer_mem.data()) usb_transfer_t{
+                .data_buffer = buffer.data(),
+                .data_buffer_size = buffer.size(),
+                .num_bytes = 0,
+                .actual_num_bytes = 0,
+                .flags = 0,
+                .device_handle = nullptr,
+                .bEndpointAddress = 0,
+                .status = USB_TRANSFER_STATUS_COMPLETED,
+                .timeout_ms = 0,
+                .callback = nullptr,
+                .context = &stream,
+                .num_isoc_packets = num_packets,
+            };
+            for (int i = 0; i < num_packets; i++) {
+                uint8_t *packet = buffer.data() + i * packet_size;
+                const size_t header_len = i == 0 ? sizeof(metadata_header) : HEADER_LEN;
+                std::copy_n(metadata_header, header_len, packet);
+                packet[0] = header_len;
+                auto *header = reinterpret_cast<uvc_payload_header_t *>(packet);
+                header->bmHeaderInfo.end_of_frame = i == num_packets - 1;
+                for (size_t j = header_len; j < packet_size; j++) {
+                    packet[j] = static_cast<uint8_t>(i * packet_size + j);
+                    expected.push_back(packet[j]);
+                }
+                transfer->isoc_packet_desc[i].num_bytes = packet_size;
+                transfer->isoc_packet_desc[i].actual_num_bytes = packet_size;
+                transfer->isoc_packet_desc[i].status = USB_TRANSFER_STATUS_COMPLETED;
+            }
+            usb_host_transfer_submit_ExpectAndReturn(transfer, ESP_OK);
+            isoc_transfer_callback(transfer);
+
+            THEN("The frame has the data of every packet and none of the metadata") {
+                REQUIRE(received == expected);
+            }
+        }
+
+        REQUIRE(uvc_frame_are_all_returned(&stream));
+        uvc_frame_free(&stream);
+    }
+}
+
 SCENARIO("Isochronous stream frame reconstruction", "[streaming][isoc]")
 {
     /* Tests that are same for ISOC and BULK */
@@ -490,6 +565,8 @@ SCENARIO("Isochronous stream frame reconstruction", "[streaming][isoc]")
     run_streaming_frame_reconstruction_scenario();
 
     /* ISOC specific tests */
+    run_isoc_metadata_header_test();
+
     /*
     @todo ISOC test
     - Missed SoF
