@@ -8,3 +8,6 @@ list(APPEND srcs "test_main.cpp"
 idf_component_register(SRCS  ${srcs}
                         REQUIRES cmock usb
                         WHOLE_ARCHIVE)
+
+# The FIFO configuration per root port in hub_config_t is sized with HCD_NUM_PORTS
+target_compile_definitions(${COMPONENT_LIB} PRIVATE -DSOC_USB_OTG_PERIPH_NUM=2)
