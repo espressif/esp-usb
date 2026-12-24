@@ -219,7 +219,8 @@ int uvc_desc_parse_format(const uvc_format_desc_t *format_desc)
         } else if (strncmp(guid, "NV12", 4) == 0) {
             ret = UVC_VS_FORMAT_NV12;
         } else if (strncmp(guid, "Y800", 4) == 0 || strncmp(guid, "Y8  ", 4) == 0 || strncmp(guid, "GREY", 4) == 0 ||
-                   memcmp(guid, l8_ir_guid, sizeof(l8_ir_guid)) == 0) {
+                   (format_desc->bLength >= offsetof(uvc_format_desc_t, uncompressed_frame_based.guidFormat) + sizeof(l8_ir_guid) &&
+                    memcmp(guid, l8_ir_guid, sizeof(l8_ir_guid)) == 0)) {
             ret = UVC_VS_FORMAT_GREY;
         }
         break;
