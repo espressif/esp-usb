@@ -195,9 +195,8 @@ bool uvc_frame_payload_header_validate(const uvc_payload_header_t *hdr, size_t p
         return false;
     }
 
-    if (header_len > 12) {
-        return false; // UVC spec: bHeaderLength must not exceed 12 bytes
-    }
+    // The standard fields take up to 12 bytes, but a header can be longer: Microsoft's extensions to UVC 1.5 put
+    // metadata behind them, such as whether the infrared lamp was on for this frame
 
     return true;
 }
