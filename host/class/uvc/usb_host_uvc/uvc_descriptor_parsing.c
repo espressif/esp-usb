@@ -200,6 +200,11 @@ static bool uvc_desc_is_frame_desc(const usb_standard_desc_t *_desc)
 
 int uvc_desc_parse_format(const uvc_format_desc_t *format_desc)
 {
+    // KSDATAFORMAT_SUBTYPE_L8_IR {00000032-0002-0010-8000-00AA00389B71}: has no human readable format
+    static const uint8_t l8_ir_guid[16] = {0x32, 0x00, 0x00, 0x00, 0x02, 0x00, 0x10, 0x00,
+                                           0x80, 0x00, 0x00, 0xAA, 0x00, 0x38, 0x9B, 0x71
+                                          };
+
     // Input checks
     assert(format_desc);
     UVC_CHECK(uvc_desc_is_format_desc((const usb_standard_desc_t *)format_desc), -1);
@@ -213,6 +218,9 @@ int uvc_desc_parse_format(const uvc_format_desc_t *format_desc)
             ret = UVC_VS_FORMAT_YUY2;
         } else if (strncmp(guid, "NV12", 4) == 0) {
             ret = UVC_VS_FORMAT_NV12;
+        } else if (strncmp(guid, "Y800", 4) == 0 || strncmp(guid, "Y8  ", 4) == 0 || strncmp(guid, "GREY", 4) == 0 ||
+                   memcmp(guid, l8_ir_guid, sizeof(l8_ir_guid)) == 0) {
+            ret = UVC_VS_FORMAT_GREY;
         }
         break;
     }
@@ -554,6 +562,7 @@ esp_err_t uvc_desc_get_frame_list(const usb_config_desc_t *config_desc, uint8_t 
             switch (format_type) {
             case UVC_VS_FORMAT_YUY2:
             case UVC_VS_FORMAT_NV12:
+            case UVC_VS_FORMAT_GREY:
             case UVC_VS_FORMAT_MJPEG:
                 frame_info->default_interval = this_frame->mjpeg_uncompressed.dwDefaultFrameInterval;
                 frame_info->interval_type = this_frame->mjpeg_uncompressed.bFrameIntervalType;

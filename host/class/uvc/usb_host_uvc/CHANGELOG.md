@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Added
+
+- Added the `UVC_VS_FORMAT_GREY` stream format (8-bit grayscale: `Y800`, `Y8`, `GREY` and Microsoft `L8_IR`), used by the infrared camera of Windows Hello webcams.
+
 ## [2.6.1] - 2026-12-01
 
 ### Added

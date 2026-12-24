@@ -46,6 +46,7 @@ enum uvc_host_stream_format {
     UVC_VS_FORMAT_H264,        /*!< H.264 stream format. */
     UVC_VS_FORMAT_H265,        /*!< H.265 stream format. */
     UVC_VS_FORMAT_NV12,        /*!< NV12 stream format. */
+    UVC_VS_FORMAT_GREY,        /*!< 8-bit grayscale stream format, such as the infrared camera of a Windows Hello webcam. */
 };
 
 /**
