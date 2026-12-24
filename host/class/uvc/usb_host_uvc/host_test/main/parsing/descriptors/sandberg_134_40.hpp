@@ -17,8 +17,7 @@
  * Configuration descriptor as read by an ESP32-P4 at high speed, one descriptor per line.
  */
 
-namespace sandberg_134_40
-{
+namespace sandberg_134_40 {
 const uint8_t cfg_desc[] = {
     0x09, 0x02, 0x63, 0x04, 0x04, 0x01, 0x00, 0x80, 0xFA, // Configuration
     0x08, 0x0B, 0x00, 0x02, 0x0E, 0x03, 0x00, 0x05, // Interface Association

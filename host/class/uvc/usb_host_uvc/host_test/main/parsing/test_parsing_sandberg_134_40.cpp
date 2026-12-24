@@ -52,7 +52,8 @@ SCENARIO("Camera descriptor parsing: Sandberg 134-40", "[sandberg][dual][grey]")
             REQUIRE(list[0].interval[0] == 333333);
         }
 
-        for (float fps : {30.0f, 0.0f}) {
+        const float rates[] = {30.0f, 0.0f};
+        for (float fps : rates) {
             THEN("The grayscale format is found at " + std::to_string(fps) + " fps") {
                 uvc_host_stream_format_t this_format = {640, 360, fps, UVC_VS_FORMAT_GREY};
                 uint8_t bInterfaceNumber = 0;
