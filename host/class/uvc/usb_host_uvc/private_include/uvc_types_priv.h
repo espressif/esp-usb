@@ -63,6 +63,7 @@ struct uvc_host_stream_s {
     } dynamic; // Dynamic members require a critical section
 
     struct {
+        bool notify_disconnected;                       // Device was disconnected, but the user was not notified yet
         uvc_stream_bulk_packet_type_t next_bulk_packet; // Bulk only: next expected packet
         bool skip_current_frame;                        // Flag to skip current frame. An error has occurred in the stream
         uint8_t current_frame_id;                       // Frame ID can be only 0 or 1. But we also allow setting it to invalid value = 2.

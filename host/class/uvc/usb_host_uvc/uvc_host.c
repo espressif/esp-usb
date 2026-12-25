@@ -42,6 +42,10 @@
 
 static const char *TAG = "uvc";
 
+// Closing a stream waits up to 500 ms for transfers that are still in flight
+#define UVC_INTERFACE_RELEASE_TIMEOUT_MS (500)
+#define UVC_INTERFACE_RELEASE_RETRY_MS   (20)
+
 /* Retries for a control transfer whose pipe a transaction error left halted. The USB host
  * library clears EP0 from its own task, so a retry has to yield first; three attempts, 10 ms
  * apart, covers that with room to spare. A STALL is not retried - see uvc_host_usb_ctrl(). */
@@ -209,6 +213,23 @@ exit:
 #endif // UVC_HOST_SUSPEND_RESUME_API_SUPPORTED
 
 /**
+ * @brief Inform the user that the device was disconnected
+ *
+ * @note The user can close the stream in the callback, so it must not be used after calling this function
+ * @param[in] uvc_stream UVC stream
+ */
+static void uvc_notify_disconnected(uvc_stream_t *uvc_stream)
+{
+    if (uvc_stream->constant.stream_cb) {
+        const uvc_host_stream_event_data_t disconn_event = {
+            .type = UVC_HOST_DEVICE_DISCONNECTED,
+            .device_disconnected.stream_hdl = (uvc_host_stream_hdl_t) uvc_stream,
+        };
+        uvc_stream->constant.stream_cb(&disconn_event, uvc_stream->constant.cb_arg);
+    }
+}
+
+/**
  * @brief USB Host Client event callback
  *
  * Handling of USB device connection/disconnection to/from USB device tree.
@@ -233,12 +254,12 @@ static void usb_event_cb(const usb_host_client_event_msg_t *event_msg, void *arg
             if (uvc_stream->constant.dev_hdl == event_msg->dev_gone.dev_hdl) {
                 // The suddenly disconnected device was opened by this driver: pause the stream and inform user about this
                 ESP_ERROR_CHECK(uvc_host_stream_pause(uvc_stream)); // This should never fail
-                if (uvc_stream->constant.stream_cb) {
-                    const uvc_host_stream_event_data_t disconn_event = {
-                        .type = UVC_HOST_DEVICE_DISCONNECTED,
-                        .device_disconnected.stream_hdl = (uvc_host_stream_hdl_t) uvc_stream,
-                    };
-                    uvc_stream->constant.stream_cb(&disconn_event, uvc_stream->constant.cb_arg);
+                if (UVC_HOST_COMMON_CLIENT_HANDLING_ENABLED) {
+                    uvc_notify_disconnected(uvc_stream); // uvc_host_handle_events() is not used in this mode
+                } else {
+                    // Transfers of this device can still wait to be returned in the next pass of the event handling,
+                    // and the user could not close the stream in the callback. uvc_host_handle_events() informs the user
+                    uvc_stream->single_thread.notify_disconnected = true;
                 }
             }
         }
@@ -320,6 +341,18 @@ esp_err_t uvc_host_handle_events(unsigned long timeout)
     }
 
     esp_err_t ret = usb_host_client_handle_events(uvc_obj->usb_client_hdl, timeout);
+
+    // All transfers of disconnected devices have been returned now: inform the users
+    uvc_stream_t *uvc_stream = SLIST_FIRST(&uvc_obj->uvc_stream_list);
+    while (uvc_stream) {
+        if (uvc_stream->single_thread.notify_disconnected) {
+            uvc_stream->single_thread.notify_disconnected = false;
+            uvc_notify_disconnected(uvc_stream);
+            uvc_stream = SLIST_FIRST(&uvc_obj->uvc_stream_list); // Any stream could be closed in the callback: start over
+        } else {
+            uvc_stream = SLIST_NEXT(uvc_stream, list_entry);
+        }
+    }
 
     // check if the driver is being uninstalled
     events = xEventGroupGetBits(uvc_obj->driver_status);
@@ -1036,7 +1069,27 @@ esp_err_t uvc_host_stream_close(uvc_host_stream_hdl_t stream_hdl)
     }
 
     // Release all interfaces
-    ESP_ERROR_CHECK_WITHOUT_ABORT(usb_host_interface_release(p_uvc_host_driver->usb_client_hdl, uvc_stream->constant.dev_hdl, uvc_stream->constant.bInterfaceNumber));
+    // ESP_ERR_INVALID_STATE means that some transfers are still in flight. This happens when the device stops responding.
+    // The transfers must not be freed in this state and the device could not be closed either: give them time to finish.
+    // The endpoint is not halted here, because usb_host_endpoint_halt() can block forever on an unresponsive device.
+    // usb_host_interface_release() can block for several ticks too, so the elapsed time is limited, not the number of retries.
+    esp_err_t release_ret;
+    TickType_t ticks_to_wait = pdMS_TO_TICKS(UVC_INTERFACE_RELEASE_TIMEOUT_MS);
+    TimeOut_t release_timeout;
+    vTaskSetTimeOutState(&release_timeout);
+    while (true) {
+        release_ret = usb_host_interface_release(p_uvc_host_driver->usb_client_hdl, uvc_stream->constant.dev_hdl, uvc_stream->constant.bInterfaceNumber);
+        if (release_ret != ESP_ERR_INVALID_STATE || xTaskCheckForTimeOut(&release_timeout, &ticks_to_wait) == pdTRUE) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(UVC_INTERFACE_RELEASE_RETRY_MS));
+    }
+    if (release_ret == ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "Transfers are still in flight, cannot close!");
+        ret = ESP_ERR_INVALID_STATE;
+        goto exit; // The stream stays open, the user can try to close it again
+    }
+    ESP_ERROR_CHECK_WITHOUT_ABORT(release_ret);
 
     UVC_ENTER_CRITICAL();
     SLIST_REMOVE(&p_uvc_host_driver->uvc_stream_list, uvc_stream, uvc_host_stream_s, list_entry);
