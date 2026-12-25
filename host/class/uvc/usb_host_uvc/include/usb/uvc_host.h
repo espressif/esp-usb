@@ -534,6 +534,11 @@ esp_err_t uvc_host_stream_stop(uvc_host_stream_hdl_t stream_hdl);
  * returns ESP_ERR_INVALID_STATE and the stream stays open. Turn off the root port power with
  * usb_host_lib_set_root_port_power() to finish the transfers, and close the stream again.
  *
+ * Transfers are returned to the driver by the USB Host event handling. If this function is called from the task that
+ * handles the events, it cannot wait for them: it returns ESP_ERR_INVALID_STATE, and the stream can be closed after the
+ * events have been handled. It can be called from the UVC_HOST_DEVICE_DISCONNECTED callback, except if
+ * CONFIG_USB_HOST_CLIENT_EVENT_HANDLING_ALL_CLIENTS is enabled, where it can return ESP_ERR_INVALID_STATE.
+ *
  * @param[in] stream_hdl UVC handle obtained from uvc_host_stream_open().
  *
  * @return
