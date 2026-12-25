@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- Fixed `uvc_host_stream_close()` freeing USB transfers that are still in flight when the device stops responding. The function now waits up to 500 ms for the transfers to finish; if they do not, it returns `ESP_ERR_INVALID_STATE` and the stream stays open, so it can be closed again later
+
 ## [2.6.1] - 2026-12-01
 
 ### Added

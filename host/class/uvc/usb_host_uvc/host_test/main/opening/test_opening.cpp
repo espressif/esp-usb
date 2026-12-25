@@ -136,7 +136,33 @@ SCENARIO("Test mocked device opening and closing", "[opening]")
         THEN("Stream close cleans up after interface release failure") {
             uvc_host_stream_hdl_t stream = nullptr;
             REQUIRE(ESP_OK == test_uvc_host_stream_open(&stream_config, 0, &stream, true));
-            REQUIRE(ESP_OK == test_uvc_host_stream_close(stream, ESP_ERR_INVALID_STATE));
+            REQUIRE(ESP_OK == test_uvc_host_stream_close(stream, ESP_ERR_NOT_FOUND));
+        }
+
+        THEN("Stream close waits for transfers in flight") {
+            uvc_host_stream_hdl_t stream = nullptr;
+            REQUIRE(ESP_OK == test_uvc_host_stream_open(&stream_config, 0, &stream, true));
+            usb_host_interface_release_ExpectAnyArgsAndReturn(ESP_ERR_INVALID_STATE);
+            usb_host_interface_release_ExpectAnyArgsAndReturn(ESP_ERR_INVALID_STATE);
+            REQUIRE(ESP_OK == test_uvc_host_stream_close(stream));
+        }
+
+        THEN("Stream stays open if transfers in flight do not finish") {
+            uvc_host_stream_hdl_t stream = nullptr;
+            REQUIRE(ESP_OK == test_uvc_host_stream_open(&stream_config, 0, &stream, true));
+
+            // No transfer may be freed while it is in flight
+            usb_host_transfer_free_Stub([](usb_transfer_t *transfer, int call_count) -> esp_err_t {
+                FAIL("Transfer in flight was freed");
+                return ESP_FAIL;
+            });
+            for (int i = 0; i < 26; i++) { // First attempt + 25 retries
+                usb_host_interface_release_ExpectAnyArgsAndReturn(ESP_ERR_INVALID_STATE);
+            }
+            REQUIRE(ESP_ERR_INVALID_STATE == uvc_host_stream_close(stream));
+
+            // The transfers have finished, the stream can be closed now
+            REQUIRE(ESP_OK == test_uvc_host_stream_close(stream));
         }
 
         THEN("Multiple streams can be opened") {

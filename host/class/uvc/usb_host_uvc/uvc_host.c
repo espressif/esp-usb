@@ -42,6 +42,10 @@
 
 static const char *TAG = "uvc";
 
+// Closing a stream waits up to 500 ms for transfers that are still in flight
+#define UVC_INTERFACE_RELEASE_RETRIES  (25)
+#define UVC_INTERFACE_RELEASE_RETRY_MS (20)
+
 /* Retries for a control transfer whose pipe a transaction error left halted. The USB host
  * library clears EP0 from its own task, so a retry has to yield first; three attempts, 10 ms
  * apart, covers that with room to spare. A STALL is not retried - see uvc_host_usb_ctrl(). */
@@ -1036,7 +1040,24 @@ esp_err_t uvc_host_stream_close(uvc_host_stream_hdl_t stream_hdl)
     }
 
     // Release all interfaces
-    ESP_ERROR_CHECK_WITHOUT_ABORT(usb_host_interface_release(p_uvc_host_driver->usb_client_hdl, uvc_stream->constant.dev_hdl, uvc_stream->constant.bInterfaceNumber));
+    // ESP_ERR_INVALID_STATE means that some transfers are still in flight. This happens when the device stops responding.
+    // The transfers must not be freed in this state and the device could not be closed either: give them time to finish.
+    // The endpoint is not halted here, because usb_host_endpoint_halt() can block forever on an unresponsive device.
+    esp_err_t release_ret;
+    int retries = UVC_INTERFACE_RELEASE_RETRIES;
+    while (true) {
+        release_ret = usb_host_interface_release(p_uvc_host_driver->usb_client_hdl, uvc_stream->constant.dev_hdl, uvc_stream->constant.bInterfaceNumber);
+        if (release_ret != ESP_ERR_INVALID_STATE || retries-- == 0) {
+            break;
+        }
+        vTaskDelay(pdMS_TO_TICKS(UVC_INTERFACE_RELEASE_RETRY_MS));
+    }
+    if (release_ret == ESP_ERR_INVALID_STATE) {
+        ESP_LOGE(TAG, "Transfers are still in flight, cannot close!");
+        ret = ESP_ERR_INVALID_STATE;
+        goto exit; // The stream stays open, the user can try to close it again
+    }
+    ESP_ERROR_CHECK_WITHOUT_ABORT(release_ret);
 
     UVC_ENTER_CRITICAL();
     SLIST_REMOVE(&p_uvc_host_driver->uvc_stream_list, uvc_stream, uvc_host_stream_s, list_entry);
