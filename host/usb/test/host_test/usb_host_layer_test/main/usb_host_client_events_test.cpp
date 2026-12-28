@@ -235,7 +235,7 @@ TEST_CASE_METHOD(HostClientFixture, "client gets the transfers of a device befor
         *ep_hdl = gone_ep_hdl(gone_index(dev_hdl));
         return ESP_OK;
     });
-    usbh_ep_get_context_Stub([](usbh_ep_handle_t ep_hdl, int) -> void* {
+    usbh_ep_get_context_Stub([](usbh_ep_handle_t ep_hdl, int) {
         return s_gone.devices[gone_index(ep_hdl)].ep_config.context;
     });
     usbh_ep_enqueue_urb_Stub([](usbh_ep_handle_t ep_hdl, urb_t * urb, int) -> esp_err_t {
