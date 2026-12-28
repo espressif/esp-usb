@@ -1196,9 +1196,8 @@ static void _handle_pending_ep(client_t *client_obj)
     }
 }
 
-static void handle_pending_client_events(client_t *client_obj)
+static void handle_pending_client_transfers(client_t *client_obj)
 {
-    // Process one pass of work that is already pending for this client without waiting on a semaphore.
     HOST_ENTER_CRITICAL();
     // Handle pending endpoints
     if (!TAILQ_EMPTY(&client_obj->dynamic.pending_ep_tailq)) {
@@ -1217,9 +1216,19 @@ static void handle_pending_client_events(client_t *client_obj)
         HOST_ENTER_CRITICAL();
     }
     HOST_EXIT_CRITICAL();
+}
+
+static void handle_pending_client_events(client_t *client_obj)
+{
+    // Process one pass of work that is already pending for this client without waiting on a semaphore.
+    handle_pending_client_transfers(client_obj);
 
     // Handle event messages
     while (uxQueueMessagesWaiting(client_obj->constant.event_msg_queue) > 0) {
+        // The transfers of a device are retired before its USB_HOST_CLIENT_EVENT_DEV_GONE message is sent. Return them to
+        // the client first, also when they were retired while the previous message was handled. Otherwise the client
+        // cannot release the interfaces of the device, because their endpoints still have in-flight URBs.
+        handle_pending_client_transfers(client_obj);
         // Dequeue the event message and call the client event callback
         usb_host_client_event_msg_t event_msg;
         BaseType_t queue_ret = xQueueReceive(client_obj->constant.event_msg_queue, &event_msg, 0);
