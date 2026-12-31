@@ -73,11 +73,11 @@ static const tusb_desc_device_t test_device_descriptor = {
 };
 
 char buffer_in[64];
-#if (TUSB_VERSION_MINOR >= 17)
-void tud_vendor_rx_cb(uint8_t itf, uint8_t const *buffer, uint16_t bufsize)
+#if CFG_TUD_API_V0_19_COMPAT
+void tud_vendor_rx_cb(uint8_t itf, const uint8_t *buffer, uint16_t bufsize)
 #else
-void tud_vendor_rx_cb(uint8_t itf)
-#endif // TUSB_VERSION_MINOR
+void tud_vendor_rx_cb(uint8_t itf, const uint8_t *buffer, uint32_t bufsize)
+#endif
 {
     ESP_LOGI(TAG, "tud_vendor_rx_cb(itf=%d)", itf);
     int available = tud_vendor_n_available(itf);
