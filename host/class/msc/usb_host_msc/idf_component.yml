@@ -7,7 +7,7 @@ repository: "https://github.com/espressif/esp-usb.git"
 repository_info:
   path: "host/class/msc/usb_host_msc"
 dependencies:
-  idf: ">=5.0"
+  idf: ">=5.1"
   usb:
     version: "^1.6.1"
     public: true

@@ -7,7 +7,7 @@ repository: "https://github.com/espressif/esp-usb.git"
 repository_info:
   path: "host/class/uac/usb_host_uac"
 dependencies:
-  idf: ">=5.0"
+  idf: ">=5.1"
   cmake_utilities: "0.5.*"
   usb:
     version: "^1.0.0"
