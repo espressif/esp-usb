@@ -28,6 +28,21 @@ inline usb_phy_handle_t mock_phy_handle(unsigned id = 0)
     return reinterpret_cast<usb_phy_handle_t>(reinterpret_cast<void *>(static_cast<uintptr_t>(id + 1)));
 }
 
+/** FIFO configuration per root port that usb_host_install() passed to hub_install(), and whether a port got one (not NULL) */
+hcd_fifo_settings_t s_hub_fifo_config[HCD_NUM_PORTS];
+bool s_hub_fifo_set[HCD_NUM_PORTS];
+
+esp_err_t hub_install_capture_fifo_cb(hub_config_t *hub_config, void **client_ret, int cmock_num_calls)
+{
+    (void)client_ret;
+    (void)cmock_num_calls;
+    for (int i = 0; i < HCD_NUM_PORTS; i++) {
+        s_hub_fifo_set[i] = hub_config->fifo_config[i] != nullptr;
+        s_hub_fifo_config[i] = s_hub_fifo_set[i] ? *hub_config->fifo_config[i] : hcd_fifo_settings_t{};
+    }
+    return ESP_OK;
+}
+
 } // namespace
 
 SCENARIO("USB Host pre-uninstall")
@@ -66,6 +81,7 @@ SCENARIO("USB Host install")
         .fifo_settings_custom = {},
         .peripheral_map = BIT0,
         .fsls_only = false,
+        .fifo_settings_custom_port = {},
     };
 
     // USB host config is valid, USB Host driver is not installed from previous test case
@@ -189,6 +205,7 @@ SCENARIO("USB Dual Host install - valid config")
         .fifo_settings_custom = {},
         .peripheral_map = BIT0 | BIT1,
         .fsls_only = false,
+        .fifo_settings_custom_port = {},
     };
 
     usbh_install_ExpectAnyArgsAndReturn(ESP_OK);
@@ -214,9 +231,45 @@ SCENARIO("USB Dual Host install - valid config")
             config_dual_fifo.fifo_settings_custom.rx_fifo_lines = 4;
             config_dual_fifo.fifo_settings_custom.nptx_fifo_lines = 4;
             config_dual_fifo.fifo_settings_custom.ptx_fifo_lines = 2;
+            hub_install_AddCallback(hub_install_capture_fifo_cb);
 
             // Call the DUT function, expect ESP_OK
             REQUIRE(ESP_OK == usb_host_install(&config_dual_fifo));
+            REQUIRE_FALSE(s_hub_fifo_set[0]);
+            REQUIRE_FALSE(s_hub_fifo_set[1]);
+        }
+
+        // Dual port with a custom FIFO for one port: that port gets it, the other port keeps its default
+        SECTION("Dual port with a custom FIFO per port passes it to the hub driver") {
+            usb_host_config_t config_port_fifo = usb_host_config;
+            config_port_fifo.fifo_settings_custom_port[1].rx_fifo_lines = 104;
+            config_port_fifo.fifo_settings_custom_port[1].nptx_fifo_lines = 16;
+            config_port_fifo.fifo_settings_custom_port[1].ptx_fifo_lines = 80;
+            hub_install_AddCallback(hub_install_capture_fifo_cb);
+
+            REQUIRE(ESP_OK == usb_host_install(&config_port_fifo));
+            REQUIRE_FALSE(s_hub_fifo_set[0]);
+            REQUIRE(s_hub_fifo_set[1]);
+            REQUIRE(s_hub_fifo_config[1].rx_fifo_lines == 104);
+            REQUIRE(s_hub_fifo_config[1].nptx_fifo_lines == 16);
+            REQUIRE(s_hub_fifo_config[1].ptx_fifo_lines == 80);
+        }
+
+        SECTION("Dual port with a custom FIFO for both ports passes both to the hub driver") {
+            usb_host_config_t config_both_fifo = usb_host_config;
+            config_both_fifo.fifo_settings_custom_port[0] = {.nptx_fifo_lines = 200, .ptx_fifo_lines = 100, .rx_fifo_lines = 500};
+            config_both_fifo.fifo_settings_custom_port[1] = {.nptx_fifo_lines = 16, .ptx_fifo_lines = 91, .rx_fifo_lines = 93};
+            hub_install_AddCallback(hub_install_capture_fifo_cb);
+
+            REQUIRE(ESP_OK == usb_host_install(&config_both_fifo));
+            REQUIRE(s_hub_fifo_set[0]);
+            REQUIRE(s_hub_fifo_config[0].rx_fifo_lines == 500);
+            REQUIRE(s_hub_fifo_config[0].nptx_fifo_lines == 200);
+            REQUIRE(s_hub_fifo_config[0].ptx_fifo_lines == 100);
+            REQUIRE(s_hub_fifo_set[1]);
+            REQUIRE(s_hub_fifo_config[1].rx_fifo_lines == 93);
+            REQUIRE(s_hub_fifo_config[1].nptx_fifo_lines == 16);
+            REQUIRE(s_hub_fifo_config[1].ptx_fifo_lines == 91);
         }
 
         // Common cleanup
@@ -253,6 +306,7 @@ SCENARIO("USB Host install - valid config")
         .fifo_settings_custom = {},
         .peripheral_map = BIT0,
         .fsls_only = false,
+        .fifo_settings_custom_port = {},
     };
 
     GIVEN("Default config with PHY") {
@@ -292,6 +346,47 @@ SCENARIO("USB Host install - valid config")
 
             // Call the DUT function, expect ESP_OK
             REQUIRE(ESP_OK == usb_host_install(&config_fsls));
+        }
+
+        // Single port: fifo_settings_custom reaches the port
+        SECTION("Custom FIFO of a single port application passes to the hub driver") {
+            usb_host_config_t config_fifo = usb_host_config;
+            config_fifo.fifo_settings_custom = {.nptx_fifo_lines = 64, .ptx_fifo_lines = 32, .rx_fifo_lines = 104};
+            hub_install_AddCallback(hub_install_capture_fifo_cb);
+            hub_root_start_ExpectAndReturn(ESP_OK);
+
+            REQUIRE(ESP_OK == usb_host_install(&config_fifo));
+            REQUIRE(s_hub_fifo_set[0]);
+            REQUIRE(s_hub_fifo_config[0].rx_fifo_lines == 104);
+            REQUIRE(s_hub_fifo_config[0].nptx_fifo_lines == 64);
+            REQUIRE(s_hub_fifo_config[0].ptx_fifo_lines == 32);
+        }
+
+        // Single port: the entry of the port goes before fifo_settings_custom
+        SECTION("Per port FIFO entry takes precedence over fifo_settings_custom") {
+            usb_host_config_t config_fifo = usb_host_config;
+            config_fifo.fifo_settings_custom = {.nptx_fifo_lines = 64, .ptx_fifo_lines = 32, .rx_fifo_lines = 104};
+            config_fifo.fifo_settings_custom_port[0] = {.nptx_fifo_lines = 16, .ptx_fifo_lines = 80, .rx_fifo_lines = 100};
+            hub_install_AddCallback(hub_install_capture_fifo_cb);
+            hub_root_start_ExpectAndReturn(ESP_OK);
+
+            REQUIRE(ESP_OK == usb_host_install(&config_fifo));
+            REQUIRE(s_hub_fifo_set[0]);
+            REQUIRE(s_hub_fifo_config[0].rx_fifo_lines == 100);
+            REQUIRE(s_hub_fifo_config[0].nptx_fifo_lines == 16);
+            REQUIRE(s_hub_fifo_config[0].ptx_fifo_lines == 80);
+        }
+
+        // An entry for a port that is not in peripheral_map is ignored
+        SECTION("FIFO entry of a port outside peripheral_map is ignored") {
+            usb_host_config_t config_fifo = usb_host_config;
+            config_fifo.fifo_settings_custom_port[1] = {.nptx_fifo_lines = 16, .ptx_fifo_lines = 91, .rx_fifo_lines = 93};
+            hub_install_AddCallback(hub_install_capture_fifo_cb);
+            hub_root_start_ExpectAndReturn(ESP_OK);
+
+            REQUIRE(ESP_OK == usb_host_install(&config_fifo));
+            REQUIRE_FALSE(s_hub_fifo_set[0]);
+            REQUIRE_FALSE(s_hub_fifo_set[1]);
         }
 
         // peripheral_map 0 is treated as BIT0 for backward compatibility

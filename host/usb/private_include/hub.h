@@ -65,7 +65,7 @@ typedef struct {
     hub_event_cb_t event_cb;                        /**< Hub event callback */
     void *event_cb_arg;                             /**< Hub event callback argument */
     int intr_flags;                                 /**< Interrupt flags for HCD interrupt */
-    const hcd_fifo_settings_t *fifo_config;         /**< Optional pointer to custom FIFO config. If NULL, default configuration is used. */
+    const hcd_fifo_settings_t *fifo_config[HCD_NUM_PORTS]; /**< Optional custom FIFO config per root port. If NULL, the port uses its default configuration. */
     bool fsls_only;                                 /**< Operate High-Speed root ports as Full/Low-Speed only. */
 } hub_config_t;
 

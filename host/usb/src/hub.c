@@ -772,7 +772,7 @@ esp_err_t hub_install(hub_config_t *hub_config, void **client_ret)
                 .callback_arg = root_hub_port, // To access the root hub port from the callback which is called from an ISR
                 .context = root_hub_port,
                 .intr_flags = hub_config->intr_flags,
-                .fifo_config = hub_config->fifo_config,
+                .fifo_config = hub_config->fifo_config[i],
                 .fsls_only = hub_config->fsls_only,
             };
             ret = hcd_port_init(i, &port_config, &root_hub_port->constant.hdl);
